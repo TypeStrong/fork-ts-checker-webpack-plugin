@@ -53,24 +53,31 @@ export function createCrashDiagnostic(error: unknown): Diagnostic {
   };
 }
 
-export function getDiagnosticsOfProgram(program: Program): Diagnostic[] {
+/** The diagnostics that belong to the program as a whole, not to one of its files. */
+export function getProgramWideDiagnostics(program: Program): Diagnostic[] {
   // errors aren't caught here: the worker reports them and resets the compiler
-  const programDiagnostics: Diagnostic[] = [];
+  const diagnostics: Diagnostic[] = [];
   // compiler options diagnostics (e.g. a removed `target`)
-  appendDiagnostics(programDiagnostics, program.getProgramDiagnostics());
-  if (config.diagnosticOptions.syntactic) {
-    appendDiagnostics(programDiagnostics, program.getSyntacticDiagnostics());
-  }
+  appendDiagnostics(diagnostics, program.getProgramDiagnostics());
   if (config.diagnosticOptions.global) {
-    appendDiagnostics(programDiagnostics, program.getGlobalDiagnostics());
+    appendDiagnostics(diagnostics, program.getGlobalDiagnostics());
+  }
+  return diagnostics;
+}
+
+/** The diagnostics of `files`, or of every file of the program. */
+export function getFileDiagnostics(program: Program, files?: readonly string[]): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  if (config.diagnosticOptions.syntactic) {
+    appendDiagnostics(diagnostics, program.getSyntacticDiagnostics(files));
   }
   if (config.diagnosticOptions.semantic) {
-    appendDiagnostics(programDiagnostics, program.getSemanticDiagnostics());
+    appendDiagnostics(diagnostics, program.getSemanticDiagnostics(files));
   }
   if (config.diagnosticOptions.declaration) {
-    appendDiagnostics(programDiagnostics, program.getDeclarationDiagnostics());
+    appendDiagnostics(diagnostics, program.getDeclarationDiagnostics(files));
   }
-  return programDiagnostics;
+  return diagnostics;
 }
 
 function createIssueFromDiagnostic(diagnostic: Diagnostic): Issue {

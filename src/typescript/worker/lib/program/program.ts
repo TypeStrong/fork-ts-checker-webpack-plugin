@@ -13,14 +13,32 @@ import type {
 import type { FilesChange } from '../../../../files-change';
 import { getApi } from '../api';
 import { getParsedConfig } from '../config';
-import { appendDiagnostics, updateDiagnostics, getDiagnosticsOfProgram } from '../diagnostics';
+import {
+  appendDiagnostics,
+  getFileDiagnostics,
+  getProgramWideDiagnostics,
+  updateDiagnostics,
+} from '../diagnostics';
 import { typescriptSync } from '../typescript';
 import { config } from '../worker-config';
+
+import {
+  createFileGraph,
+  forgetFileGraph,
+  getAffectedFiles,
+  hasFileGraph,
+  toFileKey,
+} from './affected-files';
 
 let snapshot: Snapshot | undefined;
 let programId: SyntheticProjectId | undefined;
 let didRootFileNamesChange = false;
 let didConfigChange = false;
+// the file diagnostics of the last check, by file, for a rebuild that only checks some
+// files - `undefined` when there is none, or one of them belongs to no file
+let diagnosticsByFile: Map<string, Diagnostic[]> | undefined;
+// only a worker that has rebuilt is watching, and only then is the file graph of use
+let didRebuild = false;
 
 function getProgramParams() {
   const parsedConfig = getParsedConfig();
@@ -85,8 +103,78 @@ function emitDeclarations(program: Program): readonly Diagnostic[] {
   return diagnostics;
 }
 
+function groupDiagnosticsByFile(
+  diagnostics: readonly Diagnostic[]
+): Map<string, Diagnostic[]> | undefined {
+  const groups = new Map<string, Diagnostic[]>();
+  for (const diagnostic of diagnostics) {
+    if (!diagnostic.fileName) {
+      return undefined;
+    }
+    const key = toFileKey(diagnostic.fileName);
+    const group = groups.get(key);
+    if (group) {
+      group.push(diagnostic);
+    } else {
+      groups.set(key, [diagnostic]);
+    }
+  }
+  return groups;
+}
+
+/**
+ * Checks only the files the change can affect and keeps the diagnostics of the
+ * rest. Returns `false`, having changed nothing, when every file has to be checked.
+ */
+function checkAffectedFiles(
+  program: Program,
+  { changedFiles = [], deletedFiles = [] }: FilesChange
+) {
+  if (
+    !diagnosticsByFile ||
+    // it checks the whole program by itself
+    config.diagnosticOptions.global ||
+    changedFiles.length === 0
+  ) {
+    return false;
+  }
+  if (deletedFiles.length > 0) {
+    // imports of a deleted file fail in files that didn't change
+    forgetFileGraph();
+    return false;
+  }
+  const affectedFiles = getAffectedFiles(program, changedFiles);
+  if (!affectedFiles) {
+    return false;
+  }
+
+  if (affectedFiles.length === 0) {
+    return true;
+  }
+
+  const affectedKeys = new Set(affectedFiles.map(toFileKey));
+  const affectedDiagnostics = groupDiagnosticsByFile(getFileDiagnostics(program, affectedFiles));
+  if (
+    !affectedDiagnostics ||
+    [...affectedDiagnostics.keys()].some((key) => !affectedKeys.has(key))
+  ) {
+    // a diagnostic of a file that wasn't asked for can't replace what is stored
+    return false;
+  }
+  for (const key of affectedKeys) {
+    diagnosticsByFile.delete(key);
+  }
+  for (const [key, diagnostics] of affectedDiagnostics) {
+    diagnosticsByFile.set(key, diagnostics);
+  }
+
+  return true;
+}
+
 export function useProgram(change: FilesChange) {
   const fileNotifications = getFileNotifications(change);
+  const isRebuild = programId !== undefined;
+  const didReconfigure = didRootFileNamesChange || didConfigChange;
 
   if (programId === undefined) {
     const nextSnapshot = updateSnapshot({ createPrograms: [getProgramParams()] });
@@ -97,29 +185,60 @@ export function useProgram(change: FilesChange) {
       fileNotifications: didConfigChange ? { invalidateAll: true } : fileNotifications,
       // reconfigure in place: `removePrograms` + `createPrograms` in a single
       // update crashes the 7.1 beta compiler process
-      reconfigurePrograms:
-        didRootFileNamesChange || didConfigChange
-          ? [{ id: programId, ...getProgramParams() }]
-          : undefined,
+      reconfigurePrograms: didReconfigure ? [{ id: programId, ...getProgramParams() }] : undefined,
       // without it, a synthetic program keeps the old contents of changed files
       ensurePrograms: true,
     });
   }
   didRootFileNamesChange = false;
   didConfigChange = false;
+  didRebuild ||= isRebuild;
 
   const program = snapshot?.getProgram(programId);
   if (!program) {
     throw new Error('TypeScript program is missing from the snapshot.');
   }
 
-  const diagnostics = getDiagnosticsOfProgram(program);
+  const diagnostics = getProgramWideDiagnostics(program);
+  if (didReconfigure) {
+    // other root files or options: imports may resolve to other files
+    forgetFileGraph();
+  }
+  if (isRebuild && !didReconfigure && checkAffectedFiles(program, change)) {
+    for (const fileDiagnostics of diagnosticsByFile!.values()) {
+      appendDiagnostics(diagnostics, fileDiagnostics);
+    }
+  } else {
+    const fileDiagnostics = getFileDiagnostics(program);
+    diagnosticsByFile = groupDiagnosticsByFile(fileDiagnostics);
+    appendDiagnostics(diagnostics, fileDiagnostics);
+  }
   // `configOverwrite` can turn `declaration` off, as with `tsc`
   if (config.mode === 'write' && getParsedConfig().options.declaration) {
     appendDiagnostics(diagnostics, emitDeclarations(program));
   }
 
   updateDiagnostics(config.configFile, diagnostics);
+}
+
+/**
+ * Reads what each file imports, for the next rebuild to check only the files its
+ * change can affect. Called once the issues have been sent, so they don't wait for it.
+ */
+export function prepareProgramForNextRun() {
+  if (!didRebuild || hasFileGraph() || !snapshot || programId === undefined) {
+    return;
+  }
+  const program = snapshot.getProgram(programId);
+  if (!program) {
+    return;
+  }
+  try {
+    createFileGraph(program);
+  } catch (error) {
+    // the compiler process may have died: the next run finds out, and checks every file
+    forgetFileGraph();
+  }
 }
 
 export function invalidateProgramConfig() {
@@ -136,4 +255,7 @@ export function resetProgram() {
   programId = undefined;
   didRootFileNamesChange = false;
   didConfigChange = false;
+  diagnosticsByFile = undefined;
+  didRebuild = false;
+  forgetFileGraph();
 }

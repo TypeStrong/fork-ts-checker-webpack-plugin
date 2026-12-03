@@ -76,6 +76,8 @@ interface FileGraphBuild {
 interface FileGraphProgress extends FileGraph {
   /** How many of `sourceFileNames` have been told apart from libraries. */
   sortedCount: number;
+  /** How long the reading took so far, over all its attempts. */
+  readMs: number;
   /** The program's own files among those. */
   ownFileNames: string[];
 }
@@ -97,10 +99,18 @@ function batch<Result>(requests: readonly Request<Result>[]): Result[] {
 }
 
 /** The API names files with forward slashes, in the file system's own case. */
+function toPathKey(fileName: string): string {
+  return getApi().getCanonicalFileName(path.resolve(fileName).split(path.sep).join('/'));
+}
+
+/**
+ * The key of a file that the program names. Kept, as the same names are asked
+ * about on every rebuild; for any other path, `toPathKey` keeps nothing.
+ */
 export function toFileKey(fileName: string): string {
   let key = fileKeys.get(fileName);
   if (key === undefined) {
-    key = getApi().getCanonicalFileName(path.resolve(fileName).split(path.sep).join('/'));
+    key = toPathKey(fileName);
     fileKeys.set(fileName, key);
   }
   return key;
@@ -109,8 +119,9 @@ export function toFileKey(fileName: string): string {
 function getAffectsEveryFile(sourceFile: SourceFile): boolean {
   return (
     !sourceFile ||
-    // a script: what it declares is global
-    !sourceFile.externalModuleIndicator ||
+    // a script: what it declares is global. Not so a JSON file, which is no module
+    // for the compiler either, but only has a value for the files that import it
+    (!sourceFile.externalModuleIndicator && !/\.json$/i.test(sourceFile.fileName)) ||
     // `export as namespace Name` makes a global of a module. Only a declaration
     // file can say so, and a mention in a comment only costs a check of every file
     (sourceFile.isDeclarationFile && /\bexport\s+as\s+namespace\b/.test(sourceFile.text)) ||
@@ -278,11 +289,12 @@ function* readFileGraph(program: Program, read: FileGraphProgress): Generator<vo
  * The reading that follows that request carries on where this one stopped, so
  * that saves in quick succession don't keep it from ever finishing.
  *
- * `onEnd` gets the number of files read, or the error that ended the reading.
+ * `onEnd` gets the number of files read and how long that took over all the
+ * attempts, or the error that ended the reading.
  */
 export function startReadingFileGraph(
   program: Program,
-  onEnd: (result: { fileCount: number } | { error: unknown }) => void
+  onEnd: (result: { fileCount: number; readMs: number } | { error: unknown }) => void
 ) {
   stopReadingFileGraph();
   const currentBuild: FileGraphBuild = { cancelled: false };
@@ -293,11 +305,12 @@ export function startReadingFileGraph(
       return;
     }
     try {
-      const deadline = Date.now() + SLICE_BUDGET_MS;
+      const start = Date.now();
       let step = steps.next();
-      while (!step.done && Date.now() < deadline) {
+      while (!step.done && Date.now() < start + SLICE_BUDGET_MS) {
         step = steps.next();
       }
+      read.readMs += Date.now() - start;
       if (!step.done) {
         // requests are received between two immediates
         setImmediate(readSlices, steps, read);
@@ -306,7 +319,7 @@ export function startReadingFileGraph(
       build = undefined;
       progress = undefined;
       graph = read;
-      onEnd({ fileCount: read.facts.size });
+      onEnd({ fileCount: read.facts.size, readMs: read.readMs });
     } catch (error) {
       build = undefined;
       progress = undefined;
@@ -324,6 +337,7 @@ export function startReadingFileGraph(
         sourceFileNames,
         programKeys: new Set(sourceFileNames.map(toFileKey)),
         sortedCount: 0,
+        readMs: 0,
         ownFileNames: [],
       };
     }
@@ -343,7 +357,7 @@ export function startReadingFileGraph(
 export function canAffectProgram(fileName: string): boolean {
   return (
     PROGRAM_FILE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) ||
-    (graph ?? progress)?.programKeys.has(toFileKey(fileName)) === true
+    (graph ?? progress)?.programKeys.has(toPathKey(fileName)) === true
   );
 }
 
@@ -352,14 +366,19 @@ export function canAffectProgram(fileName: string): boolean {
  * matters when one of the program's files was in it.
  */
 export function canDeletionAffectProgram(deletedPath: string): boolean {
-  if (canAffectProgram(deletedPath)) {
+  if (
+    canAffectProgram(deletedPath) ||
+    // a directory, most likely, and maybe a link to one: the program's files that
+    // were in it can't be told by their names then
+    path.extname(deletedPath) === ''
+  ) {
     return true;
   }
   const programKeys = (graph ?? progress)?.programKeys;
   if (!programKeys) {
     return false;
   }
-  const directoryKey = `${toFileKey(deletedPath)}/`;
+  const directoryKey = `${toPathKey(deletedPath)}/`;
   for (const key of programKeys) {
     if (key.startsWith(directoryKey)) {
       return true;
@@ -373,7 +392,7 @@ export function canDeletionAffectProgram(deletedPath: string): boolean {
  * of them, under the name the watcher gave it or the one its links resolve to.
  */
 function toProgramKey(fileName: string, files: FileGraph): string | undefined {
-  const key = toFileKey(fileName);
+  const key = toPathKey(fileName);
   if (files.programKeys.has(key)) {
     return key;
   }
@@ -382,7 +401,7 @@ function toProgramKey(fileName: string, files: FileGraph): string | undefined {
     return undefined;
   }
   try {
-    const realKey = toFileKey(fs.realpathSync.native(fileName));
+    const realKey = toPathKey(fs.realpathSync.native(fileName));
     if (files.programKeys.has(realKey)) {
       return realKey;
     }
@@ -394,7 +413,7 @@ function toProgramKey(fileName: string, files: FileGraph): string | undefined {
       for (const programFileName of files.sourceFileNames) {
         try {
           files.realKeys.set(
-            toFileKey(fs.realpathSync.native(programFileName)),
+            toPathKey(fs.realpathSync.native(programFileName)),
             toFileKey(programFileName)
           );
         } catch (error) {

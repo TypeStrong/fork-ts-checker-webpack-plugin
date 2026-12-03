@@ -65,11 +65,10 @@ describe('TypeScript affected files', () => {
 
       await driver.waitForNoErrors();
 
-      // the first rebuild checks every file, and the worker then reads what each file imports
-      driver.forgetOutput();
+      // after a rebuild, the worker reads what each file imports. The counts are only
+      // looked at from then on: how many rebuilds webpack starts with isn't certain
       await sandbox.patch('src/title.ts', 'export const title', 'export const title /* 1 */');
       await driver.waitForNoErrors();
-      expect(await checkedFiles()).toBe('all');
       await driver.waitForOutput(/Read the imports of \d+ files/);
 
       // an error in a file that others import

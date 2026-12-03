@@ -174,6 +174,9 @@ function checkAffectedFiles(
     return false;
   }
 
+  // only now, and not when the graph was read: a graph that can be read but
+  // fails on every change would be read again and again otherwise
+  fileGraphFailureCount = 0;
   setCheckedFileCount(affectedFiles.length);
   if (affectedFiles.length === 0) {
     return true;
@@ -192,7 +195,9 @@ function checkAffectedFiles(
   for (const key of affectedKeys) {
     const diagnostics = affectedDiagnostics.get(key);
     if (diagnostics) {
-      // in place: a file that had diagnostics keeps its position among the others
+      // in place: a file that had diagnostics keeps its position among the others.
+      // One that had none goes last, which doesn't show: the issues are sorted
+      // before they leave the worker (`createIssuesFromDiagnostics`)
       diagnosticsByFile.set(key, diagnostics);
     } else {
       diagnosticsByFile.delete(key);
@@ -277,15 +282,13 @@ export function prepareProgramForNextRun() {
     if (!program) {
       return;
     }
-    const start = Date.now();
     startReadingFileGraph(program, (result) => {
       if ('error' in result) {
         failFileGraph(result.error);
         return;
       }
-      fileGraphFailureCount = 0;
       if (config.profile) {
-        console.log(`Read the imports of ${result.fileCount} files in ${Date.now() - start} ms.`);
+        console.log(`Read the imports of ${result.fileCount} files in ${result.readMs} ms.`);
       }
     });
   } catch (error) {

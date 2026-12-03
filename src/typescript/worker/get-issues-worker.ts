@@ -22,6 +22,7 @@ import { printPerformanceMeasuresIfNeeded, resetPerformanceIfNeeded } from './li
 import {
   invalidateProgramConfig,
   invalidateProgramRootFileNames,
+  prepareProgramForNextRun,
   resetProgram,
   useProgram,
 } from './lib/program/program';
@@ -96,5 +97,9 @@ const getIssuesWorker = async (change: FilesChange): Promise<Issue[]> => {
   return getIssues();
 };
 
-exposeRpc(getIssuesWorker);
+exposeRpc(getIssuesWorker, () => {
+  if (!config.build) {
+    prepareProgramForNextRun();
+  }
+});
 export type GetIssuesWorker = typeof getIssuesWorker;

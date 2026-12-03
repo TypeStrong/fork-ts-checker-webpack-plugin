@@ -21,7 +21,7 @@ export function getIssues(): Issue[] {
   const allDiagnostics: Diagnostic[] = [];
 
   diagnosticsPerConfigFile.forEach((diagnostics) => {
-    allDiagnostics.push(...diagnostics);
+    appendDiagnostics(allDiagnostics, diagnostics);
   });
 
   return createIssuesFromDiagnostics(allDiagnostics);
@@ -29,6 +29,16 @@ export function getIssues(): Issue[] {
 
 export function invalidateDiagnostics(): void {
   diagnosticsPerConfigFile.clear();
+}
+
+/**
+ * `target.push(...diagnostics)` passes every diagnostic as an argument, and Node.js
+ * can't pass much over 100,000 of those ("Maximum call stack size exceeded").
+ */
+export function appendDiagnostics(target: Diagnostic[], diagnostics: readonly Diagnostic[]): void {
+  for (const diagnostic of diagnostics) {
+    target.push(diagnostic);
+  }
 }
 
 export function createCrashDiagnostic(error: unknown): Diagnostic {
@@ -43,24 +53,31 @@ export function createCrashDiagnostic(error: unknown): Diagnostic {
   };
 }
 
-export function getDiagnosticsOfProgram(program: Program): Diagnostic[] {
+/** The diagnostics that belong to the program as a whole, not to one of its files. */
+export function getProgramWideDiagnostics(program: Program): Diagnostic[] {
   // errors aren't caught here: the worker reports them and resets the compiler
-  const programDiagnostics: Diagnostic[] = [];
+  const diagnostics: Diagnostic[] = [];
   // compiler options diagnostics (e.g. a removed `target`)
-  programDiagnostics.push(...program.getProgramDiagnostics());
-  if (config.diagnosticOptions.syntactic) {
-    programDiagnostics.push(...program.getSyntacticDiagnostics());
-  }
+  appendDiagnostics(diagnostics, program.getProgramDiagnostics());
   if (config.diagnosticOptions.global) {
-    programDiagnostics.push(...program.getGlobalDiagnostics());
+    appendDiagnostics(diagnostics, program.getGlobalDiagnostics());
+  }
+  return diagnostics;
+}
+
+/** The diagnostics of `files`, or of every file of the program. */
+export function getFileDiagnostics(program: Program, files?: readonly string[]): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  if (config.diagnosticOptions.syntactic) {
+    appendDiagnostics(diagnostics, program.getSyntacticDiagnostics(files));
   }
   if (config.diagnosticOptions.semantic) {
-    programDiagnostics.push(...program.getSemanticDiagnostics());
+    appendDiagnostics(diagnostics, program.getSemanticDiagnostics(files));
   }
   if (config.diagnosticOptions.declaration) {
-    programDiagnostics.push(...program.getDeclarationDiagnostics());
+    appendDiagnostics(diagnostics, program.getDeclarationDiagnostics(files));
   }
-  return programDiagnostics;
+  return diagnostics;
 }
 
 function createIssueFromDiagnostic(diagnostic: Diagnostic): Issue {

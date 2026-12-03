@@ -33,7 +33,7 @@ The pre-commit hook runs lint-staged, `npm run build` and `npm run test:unit`.
 ## Architecture
 
 - `src/plugin.ts` and `src/hooks/`: webpack integration. They start two RPC workers (`src/rpc/`).
-- `src/typescript/worker/get-issues-worker.ts`: type checking. Its try/catch resets the program, the orchestrator and the API after any error, so a dead compiler process recovers on the next run. Keep every native API call inside it.
+- `src/typescript/worker/get-issues-worker.ts`: type checking. Its try/catch resets the program, the orchestrator and the API after any error, so a dead compiler process recovers on the next run. Keep every native API call inside it. The one exception is the reading of the file graph, which runs after the response: its errors are logged and it gives up after three in a row, and if the compiler process died, the next request's try/catch is what recovers.
 - `src/typescript/worker/get-dependencies-worker.ts`: computes the files and directories webpack should watch. It runs its own native compiler process and has the same reset-on-error handling.
 - `src/typescript/worker/lib/`:
   - `api.ts`: creates the `API`. With `build: true` in the `in-memory` mode, the issues worker installs file system callbacks (`interceptBuildOutputs`).
@@ -41,6 +41,7 @@ The pre-commit hook runs lint-staged, `npm run build` and `npm run test:unit`.
   - `config.ts`: reads and parses tsconfig with the implicit and `configOverwrite` overrides.
   - `dependencies.ts`: works out watched files and directories, `extends` chains and `${configDir}`.
   - `program/program.ts`: normal mode, a synthetic program in a snapshot.
+  - `program/affected-files.ts`: which files a change can affect, from what each file imports. From the second rebuild on, `program.ts` only asks for the diagnostics of those and keeps the rest. The imports are read after a rebuild's response, in slices that the next request interrupts; `profile` prints when that's done and how many files each check asked about.
   - `program/solution-builder.ts`: `build: true`, using the build orchestrator.
 - `src/typescript/type-script-package.ts`: finds the TypeScript package from `typescriptPath`, which can be the package directory or any file inside it. TypeScript 7 has no `main`, and its entry points are only reachable through `exports`.
 
@@ -54,6 +55,9 @@ These were found against `7.1.0-beta`. Re-check them on newer TypeScript version
 - `snapshot.update` needs `ensurePrograms: true`, or changed files keep their old contents.
 - `removePrograms` and `createPrograms` in one update crash the compiler process. Reconfigure the program in place instead (microsoft/TypeScript#64911).
 - A newly created file can be sent as `changed`. Failed imports of it resolve on the next update.
+- A program that changed is checked from scratch: `getSemanticDiagnostics()` costs as much after a one-line edit as on the first run. A list of files costs in proportion to the list, and is never slower than no list. When nothing in the program changed, the program and its results are reused.
+- Several requests in one `api.batch` run one after another, so batching the diagnostics requests saves nothing.
+- With circular inference errors (TS7022 and the like), which declaration gets the error depends on what was checked before, with or without a list of files. A worker that has rebuilt can differ there from a fresh one.
 
 **Emit**
 

@@ -2,8 +2,12 @@ import process from 'process';
 
 import type { RpcMessage } from './types';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function exposeRpc(fn: (...args: any[]) => any) {
+export function exposeRpc(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  fn: (...args: any[]) => any,
+  /** Called after each result has been sent, for work the caller needn't wait for. */
+  afterResponse?: () => void
+) {
   const sendMessage = (message: RpcMessage) =>
     new Promise<void>((resolve, reject) => {
       if (!process.send) {
@@ -55,6 +59,15 @@ export function exposeRpc(fn: (...args: any[]) => any) {
           console.error(error);
         }
         console.error(sendError);
+        // nobody is there to prepare the next call for
+        return;
+      }
+
+      try {
+        afterResponse?.();
+      } catch (afterResponseError) {
+        // an error here would end the worker as an unhandled rejection
+        console.error(afterResponseError);
       }
     }
   };

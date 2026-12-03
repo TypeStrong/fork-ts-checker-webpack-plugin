@@ -114,6 +114,11 @@ export const system: ControlledTypeScriptSystem = {
       .map((dirent) => dirent.name);
   },
   getModifiedTime(path: string): Date | undefined {
+    // the solution builder can pass undefined when the tsbuildinfo path cannot be resolved
+    if (typeof path !== 'string') {
+      return undefined;
+    }
+
     const stats = getReadFileSystem(path).readStats(path);
 
     if (stats) {

@@ -62,6 +62,8 @@ const PROGRAM_FILE_EXTENSIONS = new Set([
   '.json',
 ]);
 
+const NODE_MODULES_PATTERN = /[\\/]node_modules[\\/]/;
+
 /** A graph that is being read, a slice at a time. */
 interface FileGraphBuild {
   cancelled: boolean;
@@ -183,13 +185,19 @@ export function stopReadingFileGraph() {
 /** Reads what is left to read of the graph, pausing wherever it can be interrupted. */
 function* readFileGraph(program: Program, read: FileGraphProgress): Generator<void, void> {
   const { sourceFileNames, ownFileNames, facts, fileNames } = read;
-  // a library's syntax tree is large, and nothing needs it: a change to one checks everything
+  // a library's syntax tree is large, and nothing needs it: a change to one checks
+  // everything. A package of the workspace isn't one, though it's resolved like one:
+  // its files are outside node_modules, and can import the program's own
   while (read.sortedCount < sourceFileNames.length) {
     const slice = sourceFileNames.slice(read.sortedCount, read.sortedCount + SLICE_SIZE);
     const metadata = batch(slice.map((fileName) => program.getSourceFileMetadata.gen(fileName)));
     slice.forEach((fileName, index) => {
       const fileMetadata = metadata[index];
-      if (fileMetadata && !fileMetadata.isDefaultLibrary && !fileMetadata.isFromExternalLibrary) {
+      if (
+        fileMetadata &&
+        !fileMetadata.isDefaultLibrary &&
+        (!fileMetadata.isFromExternalLibrary || !NODE_MODULES_PATTERN.test(fileName))
+      ) {
         ownFileNames.push(fileName);
         fileNames.set(toFileKey(fileName), fileName);
       }
@@ -286,6 +294,27 @@ export function canAffectProgram(fileName: string): boolean {
 }
 
 /**
+ * Whether the deletion of the path can matter to the program. A directory
+ * matters when one of the program's files was in it.
+ */
+export function canDeletionAffectProgram(deletedPath: string): boolean {
+  if (canAffectProgram(deletedPath)) {
+    return true;
+  }
+  const programKeys = (graph ?? progress)?.programKeys;
+  if (!programKeys) {
+    return false;
+  }
+  const directoryKey = `${toFileKey(deletedPath)}/`;
+  for (const key of programKeys) {
+    if (key.startsWith(directoryKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The key of a changed file among the program's files. `undefined` if it isn't one
  * of them, under the name the watcher gave it or the one its links resolve to.
  */
@@ -341,7 +370,11 @@ export function getAffectedFiles(
       // not a file of the program, and the program has the files it had. A
       // stylesheet changes nothing for it, but a package.json or a source file
       // it knows by another name may
-      affectsEveryFile ||= canAffectProgram(changedFile);
+      if (canAffectProgram(changedFile)) {
+        // what was read of the files' imports may resolve to other files now
+        forgetFileGraph();
+        return undefined;
+      }
     } else if (facts.has(key)) {
       changedKeys.add(key);
     } else {

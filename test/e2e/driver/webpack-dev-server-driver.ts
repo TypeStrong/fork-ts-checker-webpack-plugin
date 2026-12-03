@@ -36,6 +36,9 @@ function createQueuedAsyncListener<T = void>(active = false): QueuedAsyncListene
   return asyncListener;
 }
 
+// more than a test waits for, and a bound on what a long test keeps
+const MAX_OUTPUT_LENGTH = 1024 * 1024;
+
 function createWebpackDevServerDriver(
   process: ChildProcess,
   async: boolean,
@@ -44,8 +47,13 @@ function createWebpackDevServerDriver(
   let errorsListener = createQueuedAsyncListener<string[]>();
   let noErrorsListener = createQueuedAsyncListener<void>();
   let errors: string[] = [];
+  // what `waitForOutput` looks at: the end of what was printed since `forgetOutput`
   let output = '';
-  let checkOutput = () => {};
+  let outputWaiters: Array<() => boolean> = [];
+  const checkOutput = () => {
+    // a waiter that found its match is done
+    outputWaiters = outputWaiters.filter((isWaiting) => isWaiting());
+  };
 
   function nextIteration() {
     errorsListener = createQueuedAsyncListener<string[]>();
@@ -61,7 +69,7 @@ function createWebpackDevServerDriver(
   if (process.stdout) {
     process.stdout.on('data', (data) => {
       const content = stripAnsi(data.toString());
-      output += content;
+      output = (output + content).slice(-MAX_OUTPUT_LENGTH);
       checkOutput();
 
       if (async && content.includes('No typescript errors found.')) {
@@ -144,19 +152,21 @@ function createWebpackDevServerDriver(
       }),
     waitForOutput: (pattern, timeout = defaultTimeout) =>
       new Promise<RegExpMatchArray>((resolve, reject) => {
+        let isWaiting = true;
         const timeoutId = setTimeout(() => {
-          checkOutput = () => {};
+          isWaiting = false;
           reject(new Error(`Exceeded time on waiting for ${pattern} to be printed.`));
         }, timeout);
 
-        checkOutput = () => {
-          const match = output.match(pattern);
+        outputWaiters.push(() => {
+          const match = isWaiting && output.match(pattern);
           if (match) {
+            isWaiting = false;
             clearTimeout(timeoutId);
-            checkOutput = () => {};
             resolve(match);
           }
-        };
+          return isWaiting;
+        });
         checkOutput();
       }),
     forgetOutput: () => {

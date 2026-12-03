@@ -24,7 +24,7 @@ import { typescriptSync } from '../typescript';
 import { config } from '../worker-config';
 
 import {
-  canAffectProgram,
+  canDeletionAffectProgram,
   forgetFileGraph,
   getAffectedFiles,
   hasFileGraph,
@@ -147,7 +147,7 @@ function checkAffectedFiles(
   { changedFiles = [], deletedFiles = [] }: FilesChange
 ) {
   // a deleted stylesheet, or a temporary file some tool removed, changes nothing
-  if (deletedFiles.some(canAffectProgram)) {
+  if (deletedFiles.some(canDeletionAffectProgram)) {
     // imports of a deleted file fail in files that didn't change
     forgetFileGraph();
     return false;
@@ -186,10 +186,13 @@ function checkAffectedFiles(
     return false;
   }
   for (const key of affectedKeys) {
-    diagnosticsByFile.delete(key);
-  }
-  for (const [key, diagnostics] of affectedDiagnostics) {
-    diagnosticsByFile.set(key, diagnostics);
+    const diagnostics = affectedDiagnostics.get(key);
+    if (diagnostics) {
+      // in place: a file that had diagnostics keeps its position among the others
+      diagnosticsByFile.set(key, diagnostics);
+    } else {
+      diagnosticsByFile.delete(key);
+    }
   }
 
   return true;

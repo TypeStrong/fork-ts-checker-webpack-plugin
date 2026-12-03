@@ -19,14 +19,17 @@ import {
   getProgramWideDiagnostics,
   updateDiagnostics,
 } from '../diagnostics';
+import { setCheckedFileCount } from '../performance';
 import { typescriptSync } from '../typescript';
 import { config } from '../worker-config';
 
 import {
-  createFileGraph,
   forgetFileGraph,
   getAffectedFiles,
   hasFileGraph,
+  isReadingFileGraph,
+  startReadingFileGraph,
+  stopReadingFileGraph,
   toFileKey,
 } from './affected-files';
 
@@ -39,6 +42,8 @@ let didConfigChange = false;
 let diagnosticsByFile: Map<string, Diagnostic[]> | undefined;
 // only a worker that has rebuilt is watching, and only then is the file graph of use
 let didRebuild = false;
+// reading the file graph failed, and would fail again
+let didFileGraphFail = false;
 
 function getProgramParams() {
   const parsedConfig = getParsedConfig();
@@ -124,13 +129,21 @@ function groupDiagnosticsByFile(
 
 /**
  * Checks only the files the change can affect and keeps the diagnostics of the
- * rest. Returns `false`, having changed nothing, when every file has to be checked.
+ * rest. Returns `false`, having stored nothing, when every file has to be checked.
  */
 function checkAffectedFiles(
   program: Program,
   { changedFiles = [], deletedFiles = [] }: FilesChange
 ) {
+  if (deletedFiles.length > 0) {
+    // imports of a deleted file fail in files that didn't change
+    forgetFileGraph();
+    return false;
+  }
+  // asked first, whatever follows: it's also what tells the file graph of the change
+  const affectedFiles = getAffectedFiles(program, changedFiles);
   if (
+    !affectedFiles ||
     !diagnosticsByFile ||
     // it checks the whole program by itself
     config.diagnosticOptions.global ||
@@ -138,16 +151,8 @@ function checkAffectedFiles(
   ) {
     return false;
   }
-  if (deletedFiles.length > 0) {
-    // imports of a deleted file fail in files that didn't change
-    forgetFileGraph();
-    return false;
-  }
-  const affectedFiles = getAffectedFiles(program, changedFiles);
-  if (!affectedFiles) {
-    return false;
-  }
 
+  setCheckedFileCount(affectedFiles.length);
   if (affectedFiles.length === 0) {
     return true;
   }
@@ -159,6 +164,7 @@ function checkAffectedFiles(
     [...affectedDiagnostics.keys()].some((key) => !affectedKeys.has(key))
   ) {
     // a diagnostic of a file that wasn't asked for can't replace what is stored
+    setCheckedFileCount(undefined);
     return false;
   }
   for (const key of affectedKeys) {
@@ -172,6 +178,8 @@ function checkAffectedFiles(
 }
 
 export function useProgram(change: FilesChange) {
+  // it reads from the program that this run replaces
+  stopReadingFileGraph();
   const fileNotifications = getFileNotifications(change);
   const isRebuild = programId !== undefined;
   const didReconfigure = didRootFileNamesChange || didConfigChange;
@@ -222,22 +230,47 @@ export function useProgram(change: FilesChange) {
 }
 
 /**
- * Reads what each file imports, for the next rebuild to check only the files its
- * change can affect. Called once the issues have been sent, so they don't wait for it.
+ * Starts reading what each file imports, for the next rebuild to check only the
+ * files its change can affect. Called once the issues have been sent, so they
+ * don't wait for it.
  */
 export function prepareProgramForNextRun() {
-  if (!didRebuild || hasFileGraph() || !snapshot || programId === undefined) {
+  if (
+    !didRebuild ||
+    didFileGraphFail ||
+    // every rebuild checks every file then
+    config.diagnosticOptions.global ||
+    hasFileGraph() ||
+    isReadingFileGraph() ||
+    !snapshot ||
+    programId === undefined
+  ) {
     return;
   }
-  const program = snapshot.getProgram(programId);
-  if (!program) {
-    return;
-  }
-  try {
-    createFileGraph(program);
-  } catch (error) {
-    // the compiler process may have died: the next run finds out, and checks every file
+  const onError = (error: unknown) => {
+    // not tried again until the program is reset, which a dead compiler process leads to
+    didFileGraphFail = true;
     forgetFileGraph();
+    console.error(
+      'ForkTsCheckerWebpackPlugin: could not read what each file imports, ' +
+        `so every rebuild checks every file. ${error instanceof Error ? error.stack : error}`
+    );
+  };
+  try {
+    const program = snapshot.getProgram(programId);
+    if (!program) {
+      return;
+    }
+    const start = Date.now();
+    startReadingFileGraph(program, (result) => {
+      if ('error' in result) {
+        onError(result.error);
+      } else if (config.profile) {
+        console.log(`Read the imports of ${result.fileCount} files in ${Date.now() - start} ms.`);
+      }
+    });
+  } catch (error) {
+    onError(error);
   }
 }
 
@@ -257,5 +290,6 @@ export function resetProgram() {
   didConfigChange = false;
   diagnosticsByFile = undefined;
   didRebuild = false;
+  didFileGraphFail = false;
   forgetFileGraph();
 }

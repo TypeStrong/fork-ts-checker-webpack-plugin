@@ -41,7 +41,7 @@ The pre-commit hook runs lint-staged, `npm run build` and `npm run test:unit`.
   - `config.ts`: reads and parses tsconfig with the implicit and `configOverwrite` overrides.
   - `dependencies.ts`: works out watched files and directories, `extends` chains and `${configDir}`.
   - `program/program.ts`: normal mode, a synthetic program in a snapshot.
-  - `program/affected-files.ts`: which files a change can affect, from what each file imports. From the second rebuild on, `program.ts` only asks for the diagnostics of those and keeps the rest.
+  - `program/affected-files.ts`: which files a change can affect, from what each file imports. From the second rebuild on, `program.ts` only asks for the diagnostics of those and keeps the rest. The imports are read after a rebuild's response, in slices that the next request interrupts; `profile` prints when that's done and how many files each check asked about.
   - `program/solution-builder.ts`: `build: true`, using the build orchestrator.
 - `src/typescript/type-script-package.ts`: finds the TypeScript package from `typescriptPath`, which can be the package directory or any file inside it. TypeScript 7 has no `main`, and its entry points are only reachable through `exports`.
 

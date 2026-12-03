@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 
 import type { Program } from 'typescript/sync';
@@ -44,6 +45,29 @@ const fileKeys = new Map<string, string>();
 
 // bounds the size of a request and of its response
 const BATCH_SIZE = 1000;
+// how many files' imports are read before looking at the clock again
+const SLICE_SIZE = 50;
+// how long the graph is read for before a waiting request gets its turn
+const SLICE_BUDGET_MS = 10;
+// only a change to one of these can matter to a program that doesn't hold the file
+const PROGRAM_FILE_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.json',
+]);
+
+/** A graph that is being read, a slice at a time. */
+interface FileGraphBuild {
+  cancelled: boolean;
+}
+
+let build: FileGraphBuild | undefined;
 
 type Request<Result> = Generator<unknown, Result, unknown>;
 
@@ -122,43 +146,121 @@ export function hasFileGraph(): boolean {
   return graph !== undefined;
 }
 
-export function forgetFileGraph() {
-  graph = undefined;
+export function isReadingFileGraph(): boolean {
+  return build !== undefined;
 }
 
-/**
- * Reads what every file of the program imports. It costs a round trip per file,
- * so it's only done once a rebuild shows that the worker is watching.
- */
-export function createFileGraph(program: Program) {
+/** Forgets the graph, and gives up on one that is being read. */
+export function forgetFileGraph() {
+  graph = undefined;
+  stopReadingFileGraph();
+}
+
+/** For a new run: the program that the graph was being read from is about to go. */
+export function stopReadingFileGraph() {
+  if (build) {
+    build.cancelled = true;
+    build = undefined;
+  }
+}
+
+/** Reads what every file of the program imports, pausing wherever it can be interrupted. */
+function* readFileGraph(program: Program): Generator<void, FileGraph> {
   const sourceFileNames = program.getSourceFileNames();
-  const metadata = batch(
-    sourceFileNames.map((fileName) => program.getSourceFileMetadata.gen(fileName))
-  );
   // a library's syntax tree is large, and nothing needs it: a change to one checks everything
-  const ownFileNames = sourceFileNames.filter((_fileName, index) => {
-    const fileMetadata = metadata[index];
-    return (
-      fileMetadata !== undefined &&
-      !fileMetadata.isDefaultLibrary &&
-      !fileMetadata.isFromExternalLibrary
+  const ownFileNames: string[] = [];
+  for (let start = 0; start < sourceFileNames.length; start += SLICE_SIZE) {
+    const fileNames = sourceFileNames.slice(start, start + SLICE_SIZE);
+    const metadata = batch(
+      fileNames.map((fileName) => program.getSourceFileMetadata.gen(fileName))
     );
-  });
-  const ownFileFacts = readFileFacts(program, ownFileNames);
+    fileNames.forEach((fileName, index) => {
+      const fileMetadata = metadata[index];
+      if (fileMetadata && !fileMetadata.isDefaultLibrary && !fileMetadata.isFromExternalLibrary) {
+        ownFileNames.push(fileName);
+      }
+    });
+    yield;
+  }
 
   const facts = new Map<string, FileFacts>();
   const fileNames = new Map<string, string>();
-  ownFileNames.forEach((fileName, index) => {
-    const key = toFileKey(fileName);
-    facts.set(key, ownFileFacts[index]);
-    fileNames.set(key, fileName);
-  });
-  graph = {
+  for (let start = 0; start < ownFileNames.length; start += SLICE_SIZE) {
+    const slice = ownFileNames.slice(start, start + SLICE_SIZE);
+    readFileFacts(program, slice).forEach((fileFacts, index) => {
+      const key = toFileKey(slice[index]);
+      facts.set(key, fileFacts);
+      fileNames.set(key, slice[index]);
+    });
+    yield;
+  }
+
+  return {
     facts,
     fileNames,
     sourceFileNames,
     programKeys: new Set(sourceFileNames.map(toFileKey)),
   };
+}
+
+/**
+ * Starts reading what every file of the program imports. It costs a round trip
+ * per file, so it's only done once a rebuild shows that the worker is watching,
+ * and in slices: a request that arrives meanwhile waits for one slice at most,
+ * and then stops the reading (`stopReadingFileGraph`), as its program is replaced.
+ *
+ * `onEnd` gets the number of files read, or the error that ended the reading.
+ */
+export function startReadingFileGraph(
+  program: Program,
+  onEnd: (result: { fileCount: number } | { error: unknown }) => void
+) {
+  stopReadingFileGraph();
+  const currentBuild: FileGraphBuild = { cancelled: false };
+  build = currentBuild;
+  const steps = readFileGraph(program);
+
+  const readSlices = () => {
+    if (currentBuild.cancelled) {
+      return;
+    }
+    try {
+      const deadline = Date.now() + SLICE_BUDGET_MS;
+      let step = steps.next();
+      while (!step.done && Date.now() < deadline) {
+        step = steps.next();
+      }
+      if (!step.done) {
+        // requests are received between two immediates
+        setImmediate(readSlices);
+        return;
+      }
+      build = undefined;
+      graph = step.value;
+      onEnd({ fileCount: step.value.facts.size });
+    } catch (error) {
+      build = undefined;
+      onEnd({ error });
+    }
+  };
+  readSlices();
+}
+
+/**
+ * The key of a changed file among the program's files. `undefined` if it isn't one
+ * of them, under the name the watcher gave it or the one its links resolve to.
+ */
+function toProgramKey(fileName: string, programKeys: ReadonlySet<string>): string | undefined {
+  const key = toFileKey(fileName);
+  if (programKeys.has(key)) {
+    return key;
+  }
+  try {
+    const realKey = toFileKey(fs.realpathSync(fileName));
+    return programKeys.has(realKey) ? realKey : undefined;
+  } catch (error) {
+    return undefined;
+  }
 }
 
 /**
@@ -179,22 +281,29 @@ export function getAffectedFiles(
     forgetFileGraph();
     return undefined;
   }
-  // with the same files as before, a file that isn't one of them (a stylesheet,
-  // say) changes nothing for the program
-  const changedKeys = Array.from(new Set(changedFiles.map(toFileKey))).filter((key) =>
-    graph!.programKeys.has(key)
-  );
-  if (changedKeys.some((key) => !facts.has(key))) {
-    // a library: its syntax tree wasn't read, so there's no telling what it declares
-    return undefined;
+  let affectsEveryFile = false;
+  const changedKeys = new Set<string>();
+  for (const changedFile of changedFiles) {
+    const key = toProgramKey(changedFile, graph.programKeys);
+    if (key === undefined) {
+      // not a file of the program, and the program has the files it had. A
+      // stylesheet changes nothing for it, but a package.json or a source file
+      // it knows by another name may
+      affectsEveryFile ||= PROGRAM_FILE_EXTENSIONS.has(path.extname(changedFile).toLowerCase());
+    } else if (facts.has(key)) {
+      changedKeys.add(key);
+    } else {
+      // a library: its syntax tree wasn't read, so there's no telling what it declares
+      affectsEveryFile = true;
+    }
   }
 
+  // also when every file gets checked: the graph has to follow each change
   const changedFacts = readFileFacts(
     program,
-    changedKeys.map((key) => fileNames.get(key) as string)
+    Array.from(changedKeys, (key) => fileNames.get(key) as string)
   );
-  let affectsEveryFile = false;
-  changedKeys.forEach((key, index) => {
+  Array.from(changedKeys).forEach((key, index) => {
     // what the file declared before counts too: it may just have stopped declaring it
     affectsEveryFile ||= facts.get(key)!.affectsEveryFile || changedFacts[index].affectsEveryFile;
     facts.set(key, changedFacts[index]);

@@ -9,6 +9,10 @@ interface WebpackDevServerDriver {
   process: ChildProcess;
   waitForErrors: (timeout?: number) => Promise<string[]>;
   waitForNoErrors: (timeout?: number) => Promise<void>;
+  /** Resolves with the match once what was printed since `forgetOutput` matches the pattern. */
+  waitForOutput: (pattern: RegExp, timeout?: number) => Promise<RegExpMatchArray>;
+  /** Makes `waitForOutput` only look at what is printed from now on. */
+  forgetOutput: () => void;
 }
 
 interface AsyncListener<T = void> extends Listener<T> {
@@ -40,6 +44,8 @@ function createWebpackDevServerDriver(
   let errorsListener = createQueuedAsyncListener<string[]>();
   let noErrorsListener = createQueuedAsyncListener<void>();
   let errors: string[] = [];
+  let output = '';
+  let checkOutput = () => {};
 
   function nextIteration() {
     errorsListener = createQueuedAsyncListener<string[]>();
@@ -55,6 +61,8 @@ function createWebpackDevServerDriver(
   if (process.stdout) {
     process.stdout.on('data', (data) => {
       const content = stripAnsi(data.toString());
+      output += content;
+      checkOutput();
 
       if (async && content.includes('No typescript errors found.')) {
         noErrorsListener.resolve();
@@ -134,6 +142,26 @@ function createWebpackDevServerDriver(
           active: !async, // for async, we need to activate listener manually
         });
       }),
+    waitForOutput: (pattern, timeout = defaultTimeout) =>
+      new Promise<RegExpMatchArray>((resolve, reject) => {
+        const timeoutId = setTimeout(() => {
+          checkOutput = () => {};
+          reject(new Error(`Exceeded time on waiting for ${pattern} to be printed.`));
+        }, timeout);
+
+        checkOutput = () => {
+          const match = output.match(pattern);
+          if (match) {
+            clearTimeout(timeoutId);
+            checkOutput = () => {};
+            resolve(match);
+          }
+        };
+        checkOutput();
+      }),
+    forgetOutput: () => {
+      output = '';
+    },
   };
 }
 

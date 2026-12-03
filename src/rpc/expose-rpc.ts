@@ -59,9 +59,16 @@ export function exposeRpc(
           console.error(error);
         }
         console.error(sendError);
+        // nobody is there to prepare the next call for
+        return;
       }
 
-      afterResponse?.();
+      try {
+        afterResponse?.();
+      } catch (afterResponseError) {
+        // an error here would end the worker as an unhandled rejection
+        console.error(afterResponseError);
+      }
     }
   };
   process.on('message', handleMessage);

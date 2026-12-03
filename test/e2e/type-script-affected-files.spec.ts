@@ -39,7 +39,11 @@ describe('TypeScript affected files', () => {
         )
       );
 
+      // prints how many files each check asks the compiler about
+      await sandbox.patch('webpack.config.js', 'async: ', 'typescript: { profile: true }, async: ');
+
       const driver = startDevServer(async);
+      const checkedFiles = async () => (await driver.waitForOutput(/Checked files\W+(\w+)/))[1];
       let errors: string[];
 
       await driver.waitForNoErrors();
@@ -47,9 +51,11 @@ describe('TypeScript affected files', () => {
       // the first rebuild checks every file, and the worker then reads what each file imports
       await sandbox.patch('src/title.ts', 'export const title', 'export const title /* 1 */');
       await driver.waitForNoErrors();
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      expect(await checkedFiles()).toBe('all');
+      await driver.waitForOutput(/Read the imports of \d+ files/);
 
       // an error in a file that others import
+      driver.forgetOutput();
       await sandbox.patch(
         'src/model/User.ts',
         ['  firstName?: string;', '  lastName?: string;'].join('\n'),
@@ -59,8 +65,11 @@ describe('TypeScript affected files', () => {
       expect(errors).toHaveLength(2);
       expect(errors[0]).toContain("TS2339: Property 'firstName' does not exist on type 'User'.");
       expect(errors[1]).toContain("TS2339: Property 'lastName' does not exist on type 'User'.");
+      // User.ts, and authenticate.ts and index.ts, which import it
+      expect(await checkedFiles()).toBe('3');
 
       // a change to a file that doesn't import it: its errors have to stay
+      driver.forgetOutput();
       await sandbox.patch(
         'src/title.ts',
         'export const title /* 1 */',
@@ -70,6 +79,8 @@ describe('TypeScript affected files', () => {
       expect(errors).toHaveLength(2);
       expect(errors[0]).toContain('ERROR in ./src/model/User.ts:11:16');
       expect(errors[1]).toContain('ERROR in ./src/model/User.ts:11:32');
+      // title.ts and index.ts, which imports it
+      expect(await checkedFiles()).toBe('2');
 
       // fixed, they have to go
       await sandbox.patch(
@@ -98,11 +109,13 @@ describe('TypeScript affected files', () => {
       await driver.waitForNoErrors();
 
       // a change to a global declaration: title.ts doesn't import globals.ts
+      driver.forgetOutput();
       await sandbox.patch('src/globals.ts', 'appName: string;', 'appName: number;');
       errors = await driver.waitForErrors();
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain('ERROR in ./src/title.ts:1:14');
       expect(errors[0]).toContain("TS2322: Type 'number' is not assignable to type 'string'.");
+      expect(await checkedFiles()).toBe('all');
 
       await sandbox.patch('src/globals.ts', 'appName: number;', 'appName: string;');
       await driver.waitForNoErrors();

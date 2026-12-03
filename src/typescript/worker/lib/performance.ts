@@ -19,7 +19,8 @@ export function printPerformanceMeasuresIfNeeded() {
   if (config.profile) {
     const { totals } = getApi().getTimingInfo();
     console.table({
-      'Checked files': checkedFileCount ?? 'all',
+      // a build decides by itself which projects it checks
+      ...(config.build ? {} : { 'Checked files': checkedFileCount ?? 'all' }),
       Requests: totals.requestCount,
       'Round trip (ms)': Math.round(totals.roundTripMs),
       'Compiler (ms)': Math.round(totals.serverTimeMs),

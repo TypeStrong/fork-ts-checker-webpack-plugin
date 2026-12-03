@@ -67,7 +67,16 @@ interface FileGraphBuild {
   cancelled: boolean;
 }
 
+/** What has been read of a graph. It outlives the request that interrupts the reading. */
+interface FileGraphProgress extends FileGraph {
+  /** How many of `sourceFileNames` have been told apart from libraries. */
+  sortedCount: number;
+  /** The program's own files among those. */
+  ownFileNames: string[];
+}
+
 let build: FileGraphBuild | undefined;
+let progress: FileGraphProgress | undefined;
 
 type Request<Result> = Generator<unknown, Result, unknown>;
 
@@ -96,7 +105,10 @@ function getAffectsEveryFile(sourceFile: SourceFile): boolean {
   return (
     !sourceFile ||
     // a script: what it declares is global
-    sourceFile.externalModuleIndicator === undefined ||
+    !sourceFile.externalModuleIndicator ||
+    // `export as namespace Name` makes a global of a module. Only a declaration
+    // file can say so, and a mention in a comment only costs a check of every file
+    (sourceFile.isDeclarationFile && /\bexport\s+as\s+namespace\b/.test(sourceFile.text)) ||
     // `declare global` and `declare module './other'`
     sourceFile.moduleAugmentations.length > 0 ||
     // `declare module 'name'`
@@ -150,13 +162,17 @@ export function isReadingFileGraph(): boolean {
   return build !== undefined;
 }
 
-/** Forgets the graph, and gives up on one that is being read. */
+/** Forgets the graph, and what was read of one that is being read. */
 export function forgetFileGraph() {
   graph = undefined;
+  progress = undefined;
   stopReadingFileGraph();
 }
 
-/** For a new run: the program that the graph was being read from is about to go. */
+/**
+ * For a new run: the program that the graph was being read from is about to go.
+ * What was read stays, and `startReadingFileGraph` carries on from there.
+ */
 export function stopReadingFileGraph() {
   if (build) {
     build.cancelled = true;
@@ -164,43 +180,33 @@ export function stopReadingFileGraph() {
   }
 }
 
-/** Reads what every file of the program imports, pausing wherever it can be interrupted. */
-function* readFileGraph(program: Program): Generator<void, FileGraph> {
-  const sourceFileNames = program.getSourceFileNames();
+/** Reads what is left to read of the graph, pausing wherever it can be interrupted. */
+function* readFileGraph(program: Program, read: FileGraphProgress): Generator<void, void> {
+  const { sourceFileNames, ownFileNames, facts, fileNames } = read;
   // a library's syntax tree is large, and nothing needs it: a change to one checks everything
-  const ownFileNames: string[] = [];
-  for (let start = 0; start < sourceFileNames.length; start += SLICE_SIZE) {
-    const fileNames = sourceFileNames.slice(start, start + SLICE_SIZE);
-    const metadata = batch(
-      fileNames.map((fileName) => program.getSourceFileMetadata.gen(fileName))
-    );
-    fileNames.forEach((fileName, index) => {
+  while (read.sortedCount < sourceFileNames.length) {
+    const slice = sourceFileNames.slice(read.sortedCount, read.sortedCount + SLICE_SIZE);
+    const metadata = batch(slice.map((fileName) => program.getSourceFileMetadata.gen(fileName)));
+    slice.forEach((fileName, index) => {
       const fileMetadata = metadata[index];
       if (fileMetadata && !fileMetadata.isDefaultLibrary && !fileMetadata.isFromExternalLibrary) {
         ownFileNames.push(fileName);
+        fileNames.set(toFileKey(fileName), fileName);
       }
     });
+    read.sortedCount += slice.length;
     yield;
   }
 
-  const facts = new Map<string, FileFacts>();
-  const fileNames = new Map<string, string>();
-  for (let start = 0; start < ownFileNames.length; start += SLICE_SIZE) {
-    const slice = ownFileNames.slice(start, start + SLICE_SIZE);
+  // all but those read before an interruption, and not changed since
+  const unreadFileNames = ownFileNames.filter((fileName) => !facts.has(toFileKey(fileName)));
+  for (let start = 0; start < unreadFileNames.length; start += SLICE_SIZE) {
+    const slice = unreadFileNames.slice(start, start + SLICE_SIZE);
     readFileFacts(program, slice).forEach((fileFacts, index) => {
-      const key = toFileKey(slice[index]);
-      facts.set(key, fileFacts);
-      fileNames.set(key, slice[index]);
+      facts.set(toFileKey(slice[index]), fileFacts);
     });
     yield;
   }
-
-  return {
-    facts,
-    fileNames,
-    sourceFileNames,
-    programKeys: new Set(sourceFileNames.map(toFileKey)),
-  };
 }
 
 /**
@@ -208,6 +214,8 @@ function* readFileGraph(program: Program): Generator<void, FileGraph> {
  * per file, so it's only done once a rebuild shows that the worker is watching,
  * and in slices: a request that arrives meanwhile waits for one slice at most,
  * and then stops the reading (`stopReadingFileGraph`), as its program is replaced.
+ * The reading that follows that request carries on where this one stopped, so
+ * that saves in quick succession don't keep it from ever finishing.
  *
  * `onEnd` gets the number of files read, or the error that ended the reading.
  */
@@ -218,9 +226,8 @@ export function startReadingFileGraph(
   stopReadingFileGraph();
   const currentBuild: FileGraphBuild = { cancelled: false };
   build = currentBuild;
-  const steps = readFileGraph(program);
 
-  const readSlices = () => {
+  const readSlices = (steps: Generator<void, void>, read: FileGraphProgress) => {
     if (currentBuild.cancelled) {
       return;
     }
@@ -232,18 +239,50 @@ export function startReadingFileGraph(
       }
       if (!step.done) {
         // requests are received between two immediates
-        setImmediate(readSlices);
+        setImmediate(readSlices, steps, read);
         return;
       }
       build = undefined;
-      graph = step.value;
-      onEnd({ fileCount: step.value.facts.size });
+      progress = undefined;
+      graph = read;
+      onEnd({ fileCount: read.facts.size });
     } catch (error) {
       build = undefined;
+      progress = undefined;
       onEnd({ error });
     }
   };
-  readSlices();
+
+  try {
+    const sourceFileNames = program.getSourceFileNames();
+    // with other files, an import may resolve to another file than when it was read
+    if (!progress || !sameFileNames(progress.sourceFileNames, sourceFileNames)) {
+      progress = {
+        facts: new Map(),
+        fileNames: new Map(),
+        sourceFileNames,
+        programKeys: new Set(sourceFileNames.map(toFileKey)),
+        sortedCount: 0,
+        ownFileNames: [],
+      };
+    }
+    readSlices(readFileGraph(program, progress), progress);
+  } catch (error) {
+    build = undefined;
+    progress = undefined;
+    onEnd({ error });
+  }
+}
+
+/**
+ * Whether a change to the file can matter to the program: it's one of its files,
+ * as far as they are known, or it could be a source file.
+ */
+export function canAffectProgram(fileName: string): boolean {
+  return (
+    PROGRAM_FILE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) ||
+    (graph ?? progress)?.programKeys.has(toFileKey(fileName)) === true
+  );
 }
 
 /**
@@ -272,6 +311,19 @@ export function getAffectedFiles(
   changedFiles: readonly string[]
 ): string[] | undefined {
   if (!graph) {
+    if (progress) {
+      // what was read of the changed files is read again
+      for (const changedFile of changedFiles) {
+        const key = toProgramKey(changedFile, progress.programKeys);
+        if (key !== undefined) {
+          progress.facts.delete(key);
+        } else if (canAffectProgram(changedFile)) {
+          // maybe a file of the program under a name that isn't known here
+          progress = undefined;
+          break;
+        }
+      }
+    }
     return undefined;
   }
   const { facts, fileNames } = graph;
@@ -289,7 +341,7 @@ export function getAffectedFiles(
       // not a file of the program, and the program has the files it had. A
       // stylesheet changes nothing for it, but a package.json or a source file
       // it knows by another name may
-      affectsEveryFile ||= PROGRAM_FILE_EXTENSIONS.has(path.extname(changedFile).toLowerCase());
+      affectsEveryFile ||= canAffectProgram(changedFile);
     } else if (facts.has(key)) {
       changedKeys.add(key);
     } else {

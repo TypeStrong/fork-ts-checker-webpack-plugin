@@ -2,8 +2,8 @@ import process from 'process';
 
 import type { RpcMessage } from './types';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function exposeRpc(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   fn: (...args: any[]) => any,
   /** Called after each result has been sent, for work the caller needn't wait for. */
   afterResponse?: () => void

@@ -24,6 +24,7 @@ import { typescriptSync } from '../typescript';
 import { config } from '../worker-config';
 
 import {
+  canAffectProgram,
   forgetFileGraph,
   getAffectedFiles,
   hasFileGraph,
@@ -127,6 +128,16 @@ function groupDiagnosticsByFile(
   return groups;
 }
 
+function failFileGraph(error: unknown) {
+  // not tried again until the program is reset, which a dead compiler process leads to
+  didFileGraphFail = true;
+  forgetFileGraph();
+  console.error(
+    'ForkTsCheckerWebpackPlugin: could not read what each file imports, ' +
+      `so every rebuild checks every file. ${error instanceof Error ? error.stack : error}`
+  );
+}
+
 /**
  * Checks only the files the change can affect and keeps the diagnostics of the
  * rest. Returns `false`, having stored nothing, when every file has to be checked.
@@ -135,19 +146,26 @@ function checkAffectedFiles(
   program: Program,
   { changedFiles = [], deletedFiles = [] }: FilesChange
 ) {
-  if (deletedFiles.length > 0) {
+  // a deleted stylesheet, or a temporary file some tool removed, changes nothing
+  if (deletedFiles.some(canAffectProgram)) {
     // imports of a deleted file fail in files that didn't change
     forgetFileGraph();
     return false;
   }
-  // asked first, whatever follows: it's also what tells the file graph of the change
-  const affectedFiles = getAffectedFiles(program, changedFiles);
+  let affectedFiles: string[] | undefined;
+  try {
+    // asked first, whatever follows: it's also what tells the file graph of the change
+    affectedFiles = getAffectedFiles(program, changedFiles);
+  } catch (error) {
+    // a check of every file may well work, and says so if the compiler is gone
+    failFileGraph(error);
+  }
   if (
     !affectedFiles ||
     !diagnosticsByFile ||
     // it checks the whole program by itself
     config.diagnosticOptions.global ||
-    changedFiles.length === 0
+    changedFiles.length + deletedFiles.length === 0
   ) {
     return false;
   }
@@ -247,15 +265,6 @@ export function prepareProgramForNextRun() {
   ) {
     return;
   }
-  const onError = (error: unknown) => {
-    // not tried again until the program is reset, which a dead compiler process leads to
-    didFileGraphFail = true;
-    forgetFileGraph();
-    console.error(
-      'ForkTsCheckerWebpackPlugin: could not read what each file imports, ' +
-        `so every rebuild checks every file. ${error instanceof Error ? error.stack : error}`
-    );
-  };
   try {
     const program = snapshot.getProgram(programId);
     if (!program) {
@@ -264,13 +273,13 @@ export function prepareProgramForNextRun() {
     const start = Date.now();
     startReadingFileGraph(program, (result) => {
       if ('error' in result) {
-        onError(result.error);
+        failFileGraph(result.error);
       } else if (config.profile) {
         console.log(`Read the imports of ${result.fileCount} files in ${Date.now() - start} ms.`);
       }
     });
   } catch (error) {
-    onError(error);
+    failFileGraph(error);
   }
 }
 

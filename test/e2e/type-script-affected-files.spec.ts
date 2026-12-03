@@ -23,7 +23,22 @@ describe('TypeScript affected files', () => {
           '}',
         ].join('\n')
       );
-      await sandbox.write('src/title.ts', 'export const title: string = window.appName;\n');
+      // a script, and a module that makes a global of itself: both are seen by every file
+      await sandbox.write('src/version.d.ts', 'declare const appVersion: string;\n');
+      await sandbox.write(
+        'src/app-lib.d.ts',
+        ['export interface Options {', '  name: string;', '}', 'export as namespace AppLib;'].join(
+          '\n'
+        )
+      );
+      await sandbox.write(
+        'src/title.ts',
+        [
+          'export const title: string = window.appName;',
+          'export const version: string = appVersion;',
+          "export const options: AppLib.Options = { name: 'app' };",
+        ].join('\n')
+      );
       await sandbox.patch(
         'src/index.ts',
         "import { getUserName } from './model/User';",
@@ -43,12 +58,15 @@ describe('TypeScript affected files', () => {
       await sandbox.patch('webpack.config.js', 'async: ', 'typescript: { profile: true }, async: ');
 
       const driver = startDevServer(async);
-      const checkedFiles = async () => (await driver.waitForOutput(/Checked files\W+(\w+)/))[1];
+      const checkedFiles = async () =>
+        // up to the end of the row: the output arrives in pieces
+        (await driver.waitForOutput(/Checked files\W+(\w+)\W*\n/))[1];
       let errors: string[];
 
       await driver.waitForNoErrors();
 
       // the first rebuild checks every file, and the worker then reads what each file imports
+      driver.forgetOutput();
       await sandbox.patch('src/title.ts', 'export const title', 'export const title /* 1 */');
       await driver.waitForNoErrors();
       expect(await checkedFiles()).toBe('all');
@@ -119,6 +137,35 @@ describe('TypeScript affected files', () => {
 
       await sandbox.patch('src/globals.ts', 'appName: number;', 'appName: string;');
       await driver.waitForNoErrors();
+
+      // a change to a script, and to a module that is a global: title.ts imports neither
+      for (const [file, from, to, location, message] of [
+        [
+          'src/version.d.ts',
+          'appVersion: string;',
+          'appVersion: number;',
+          '2:14',
+          "TS2322: Type 'number' is not assignable to type 'string'.",
+        ],
+        [
+          'src/app-lib.d.ts',
+          'name: string;',
+          'name: number;',
+          '3:42',
+          "TS2322: Type 'string' is not assignable to type 'number'.",
+        ],
+      ]) {
+        driver.forgetOutput();
+        await sandbox.patch(file, from, to);
+        errors = await driver.waitForErrors();
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toContain(`ERROR in ./src/title.ts:${location}`);
+        expect(errors[0]).toContain(message);
+        expect(await checkedFiles()).toBe('all');
+
+        await sandbox.patch(file, to, from);
+        await driver.waitForNoErrors();
+      }
 
       // a module that stops declaring a global: what it declared before still counts
       await sandbox.write('src/globals.ts', 'export {};\n');

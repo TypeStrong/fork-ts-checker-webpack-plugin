@@ -13,7 +13,7 @@ import type {
 import type { FilesChange } from '../../../../files-change';
 import { getApi } from '../api';
 import { getParsedConfig } from '../config';
-import { updateDiagnostics, getDiagnosticsOfProgram } from '../diagnostics';
+import { appendDiagnostics, updateDiagnostics, getDiagnosticsOfProgram } from '../diagnostics';
 import { typescriptSync } from '../typescript';
 import { config } from '../worker-config';
 
@@ -116,7 +116,7 @@ export function useProgram(change: FilesChange) {
   const diagnostics = getDiagnosticsOfProgram(program);
   // `configOverwrite` can turn `declaration` off, as with `tsc`
   if (config.mode === 'write' && getParsedConfig().options.declaration) {
-    diagnostics.push(...emitDeclarations(program));
+    appendDiagnostics(diagnostics, emitDeclarations(program));
   }
 
   updateDiagnostics(config.configFile, diagnostics);

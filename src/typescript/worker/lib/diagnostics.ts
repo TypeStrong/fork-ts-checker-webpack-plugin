@@ -21,7 +21,7 @@ export function getIssues(): Issue[] {
   const allDiagnostics: Diagnostic[] = [];
 
   diagnosticsPerConfigFile.forEach((diagnostics) => {
-    allDiagnostics.push(...diagnostics);
+    appendDiagnostics(allDiagnostics, diagnostics);
   });
 
   return createIssuesFromDiagnostics(allDiagnostics);
@@ -29,6 +29,16 @@ export function getIssues(): Issue[] {
 
 export function invalidateDiagnostics(): void {
   diagnosticsPerConfigFile.clear();
+}
+
+/**
+ * `target.push(...diagnostics)` passes every diagnostic as an argument, and Node.js
+ * can't pass much over 100,000 of those ("Maximum call stack size exceeded").
+ */
+export function appendDiagnostics(target: Diagnostic[], diagnostics: readonly Diagnostic[]): void {
+  for (const diagnostic of diagnostics) {
+    target.push(diagnostic);
+  }
 }
 
 export function createCrashDiagnostic(error: unknown): Diagnostic {
@@ -47,18 +57,18 @@ export function getDiagnosticsOfProgram(program: Program): Diagnostic[] {
   // errors aren't caught here: the worker reports them and resets the compiler
   const programDiagnostics: Diagnostic[] = [];
   // compiler options diagnostics (e.g. a removed `target`)
-  programDiagnostics.push(...program.getProgramDiagnostics());
+  appendDiagnostics(programDiagnostics, program.getProgramDiagnostics());
   if (config.diagnosticOptions.syntactic) {
-    programDiagnostics.push(...program.getSyntacticDiagnostics());
+    appendDiagnostics(programDiagnostics, program.getSyntacticDiagnostics());
   }
   if (config.diagnosticOptions.global) {
-    programDiagnostics.push(...program.getGlobalDiagnostics());
+    appendDiagnostics(programDiagnostics, program.getGlobalDiagnostics());
   }
   if (config.diagnosticOptions.semantic) {
-    programDiagnostics.push(...program.getSemanticDiagnostics());
+    appendDiagnostics(programDiagnostics, program.getSemanticDiagnostics());
   }
   if (config.diagnosticOptions.declaration) {
-    programDiagnostics.push(...program.getDeclarationDiagnostics());
+    appendDiagnostics(programDiagnostics, program.getDeclarationDiagnostics());
   }
   return programDiagnostics;
 }

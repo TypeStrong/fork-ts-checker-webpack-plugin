@@ -122,8 +122,9 @@ function getAffectsEveryFile(sourceFile: SourceFile): boolean {
 }
 
 /**
- * The modules a file imports without saying so: the JSX runtime, and the helpers
- * with `importHelpers`. They are in the program, but not among the file's imports.
+ * The modules a file depends on without importing them: the JSX runtime, the
+ * helpers with `importHelpers`, and the modules it augments. They are in the
+ * program, but not among the file's imports.
  */
 function getImplicitImports(
   fileName: string,
@@ -135,12 +136,19 @@ function getImplicitImports(
     names.push('tslib');
   }
   if (sourceFile && /\.[cm]?[jt]sx$/i.test(fileName)) {
-    const { JsxEmit } = typescriptSync;
-    // the pragma wins over the option, and turns the runtime on by itself
-    const pragma = /@jsxImportSource\s+(\S+)/.exec(sourceFile.text)?.[1];
-    if (pragma || options.jsx === JsxEmit.ReactJSX || options.jsx === JsxEmit.ReactJSXDev) {
-      const source = pragma ?? options.jsxImportSource ?? 'react';
-      names.push(`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`);
+    // whatever `jsx` says: the JSX types come from the source as soon as one is named,
+    // and a pragma can turn the runtime on. Asking for a module that the program
+    // didn't resolve costs next to nothing
+    const source =
+      /@jsxImportSource\s+(\S+)/.exec(sourceFile.text)?.[1] ?? options.jsxImportSource ?? 'react';
+    names.push(`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`);
+  }
+  // `declare module './other'`: what it adds to the module is checked against the
+  // module. (`declare global` is among them, and resolves to nothing.)
+  for (const name of sourceFile?.moduleAugmentations ?? []) {
+    const { text } = name as { text?: unknown };
+    if (typeof text === 'string') {
+      names.push(text);
     }
   }
   return names;
@@ -374,18 +382,19 @@ function toProgramKey(fileName: string, files: FileGraph): string | undefined {
     return undefined;
   }
   try {
-    const realKey = toFileKey(fs.realpathSync(fileName));
+    const realKey = toFileKey(fs.realpathSync.native(fileName));
     if (files.programKeys.has(realKey)) {
       return realKey;
     }
     if (!files.realKeys) {
       // the program may hold the file under the name of a link to it. Asked once
-      // per graph, the first time a source file that isn't in the program changes
+      // per graph, the first time a source file that isn't in the program changes:
+      // some 3 ms per thousand files
       files.realKeys = new Map();
       for (const programFileName of files.sourceFileNames) {
         try {
           files.realKeys.set(
-            toFileKey(fs.realpathSync(programFileName)),
+            toFileKey(fs.realpathSync.native(programFileName)),
             toFileKey(programFileName)
           );
         } catch (error) {
@@ -399,7 +408,7 @@ function toProgramKey(fileName: string, files: FileGraph): string | undefined {
   }
 }
 
-/** Whether a change to a file that isn't in the program can change how imports resolve. */
+/** Whether a change to the file can change how imports resolve. */
 function canAffectResolution(fileName: string): boolean {
   return path.basename(fileName).toLowerCase() === 'package.json';
 }
@@ -416,12 +425,13 @@ export function getAffectedFiles(
     if (progress) {
       // what was read of the changed files is read again
       for (const changedFile of changedFiles) {
+        if (canAffectResolution(changedFile)) {
+          progress = undefined;
+          break;
+        }
         const key = toProgramKey(changedFile, progress);
         if (key !== undefined) {
           progress.facts.delete(key);
-        } else if (canAffectResolution(changedFile)) {
-          progress = undefined;
-          break;
         }
       }
     }
@@ -437,15 +447,16 @@ export function getAffectedFiles(
   let affectsEveryFile = false;
   const changedKeys = new Set<string>();
   for (const changedFile of changedFiles) {
+    if (canAffectResolution(changedFile)) {
+      // also when the program holds it, as an imported JSON file: what was read of
+      // the files' imports may resolve to other files now
+      forgetFileGraph();
+      return undefined;
+    }
     const key = toProgramKey(changedFile, graph);
     if (key === undefined) {
       // not a file of the program under any name, and the program has the files it
       // had: a stylesheet, or a script that only the bundler reads, changes nothing
-      if (canAffectResolution(changedFile)) {
-        // what was read of the files' imports may resolve to other files now
-        forgetFileGraph();
-        return undefined;
-      }
     } else if (facts.has(key)) {
       changedKeys.add(key);
     } else {

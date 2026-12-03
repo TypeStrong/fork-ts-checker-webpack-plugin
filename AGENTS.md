@@ -33,7 +33,7 @@ The pre-commit hook runs lint-staged, `npm run build` and `npm run test:unit`.
 ## Architecture
 
 - `src/plugin.ts` and `src/hooks/`: webpack integration. They start two RPC workers (`src/rpc/`).
-- `src/typescript/worker/get-issues-worker.ts`: type checking. Its try/catch resets the program, the orchestrator and the API after any error, so a dead compiler process recovers on the next run. Keep every native API call inside it.
+- `src/typescript/worker/get-issues-worker.ts`: type checking. Its try/catch resets the program, the orchestrator and the API after any error, so a dead compiler process recovers on the next run. Keep every native API call inside it. The one exception is the reading of the file graph, which runs after the response: its errors are logged and it gives up after three in a row, and if the compiler process died, the next request's try/catch is what recovers.
 - `src/typescript/worker/get-dependencies-worker.ts`: computes the files and directories webpack should watch. It runs its own native compiler process and has the same reset-on-error handling.
 - `src/typescript/worker/lib/`:
   - `api.ts`: creates the `API`. With `build: true` in the `in-memory` mode, the issues worker installs file system callbacks (`interceptBuildOutputs`).

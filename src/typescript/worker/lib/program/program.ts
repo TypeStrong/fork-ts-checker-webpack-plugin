@@ -43,8 +43,9 @@ let didConfigChange = false;
 let diagnosticsByFile: Map<string, Diagnostic[]> | undefined;
 // only a worker that has rebuilt is watching, and only then is the file graph of use
 let didRebuild = false;
-// reading the file graph failed, and would fail again
-let didFileGraphFail = false;
+// how often reading the file graph failed in a row: it isn't tried forever
+let fileGraphFailureCount = 0;
+const MAX_FILE_GRAPH_FAILURES = 3;
 
 function getProgramParams() {
   const parsedConfig = getParsedConfig();
@@ -129,12 +130,15 @@ function groupDiagnosticsByFile(
 }
 
 function failFileGraph(error: unknown) {
-  // not tried again until the program is reset, which a dead compiler process leads to
-  didFileGraphFail = true;
+  // tried again after the next rebuild, in case it was a file that went away meanwhile
+  fileGraphFailureCount++;
   forgetFileGraph();
   console.error(
-    'ForkTsCheckerWebpackPlugin: could not read what each file imports, ' +
-      `so every rebuild checks every file. ${error instanceof Error ? error.stack : error}`
+    'ForkTsCheckerWebpackPlugin: could not read what each file imports' +
+      (fileGraphFailureCount < MAX_FILE_GRAPH_FAILURES
+        ? '. '
+        : `, ${fileGraphFailureCount} times in a row, so every rebuild checks every file from now on. `) +
+      (error instanceof Error ? error.stack : error)
   );
 }
 
@@ -258,7 +262,7 @@ export function useProgram(change: FilesChange) {
 export function prepareProgramForNextRun() {
   if (
     !didRebuild ||
-    didFileGraphFail ||
+    fileGraphFailureCount >= MAX_FILE_GRAPH_FAILURES ||
     // every rebuild checks every file then
     config.diagnosticOptions.global ||
     hasFileGraph() ||
@@ -277,7 +281,10 @@ export function prepareProgramForNextRun() {
     startReadingFileGraph(program, (result) => {
       if ('error' in result) {
         failFileGraph(result.error);
-      } else if (config.profile) {
+        return;
+      }
+      fileGraphFailureCount = 0;
+      if (config.profile) {
         console.log(`Read the imports of ${result.fileCount} files in ${Date.now() - start} ms.`);
       }
     });
@@ -302,6 +309,6 @@ export function resetProgram() {
   didConfigChange = false;
   diagnosticsByFile = undefined;
   didRebuild = false;
-  didFileGraphFail = false;
+  fileGraphFailureCount = 0;
   forgetFileGraph();
 }

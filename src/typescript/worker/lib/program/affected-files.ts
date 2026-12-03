@@ -4,6 +4,7 @@ import * as path from 'path';
 import type { Program } from 'typescript/sync';
 
 import { getApi } from '../api';
+import { typescriptSync } from '../typescript';
 
 /**
  * Works out which files a change can affect, so that a rebuild only checks those.
@@ -35,6 +36,8 @@ interface FileGraph {
   sourceFileNames: readonly string[];
   /** The keys of every file of the program. */
   programKeys: Set<string>;
+  /** The keys of the program's files by where their links lead, once that was asked. */
+  realKeys?: Map<string, string>;
 }
 
 type SourceFile = ReturnType<Program['getSourceFile']>;
@@ -46,9 +49,9 @@ const fileKeys = new Map<string, string>();
 // bounds the size of a request and of its response
 const BATCH_SIZE = 1000;
 // how many files' imports are read before looking at the clock again
-const SLICE_SIZE = 50;
+const SLICE_SIZE = 20;
 // how long the graph is read for before a waiting request gets its turn
-const SLICE_BUDGET_MS = 10;
+const SLICE_BUDGET_MS = 5;
 // only a change to one of these can matter to a program that doesn't hold the file
 const PROGRAM_FILE_EXTENSIONS = new Set([
   '.ts',
@@ -118,26 +121,66 @@ function getAffectsEveryFile(sourceFile: SourceFile): boolean {
   );
 }
 
+/**
+ * The modules a file imports without saying so: the JSX runtime, and the helpers
+ * with `importHelpers`. They are in the program, but not among the file's imports.
+ */
+function getImplicitImports(
+  fileName: string,
+  sourceFile: SourceFile,
+  options: ReturnType<Program['getCompilerOptions']>
+): string[] {
+  const names: string[] = [];
+  if (options.importHelpers) {
+    names.push('tslib');
+  }
+  if (sourceFile && /\.[cm]?[jt]sx$/i.test(fileName)) {
+    const { JsxEmit } = typescriptSync;
+    // the pragma wins over the option, and turns the runtime on by itself
+    const pragma = /@jsxImportSource\s+(\S+)/.exec(sourceFile.text)?.[1];
+    if (pragma || options.jsx === JsxEmit.ReactJSX || options.jsx === JsxEmit.ReactJSXDev) {
+      const source = pragma ?? options.jsxImportSource ?? 'react';
+      names.push(`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`);
+    }
+  }
+  return names;
+}
+
 function readFileFacts(program: Program, fileNames: readonly string[]): FileFacts[] {
+  const { ModuleKind } = typescriptSync;
+  const options = program.getCompilerOptions();
   const sourceFiles = batch(fileNames.map((fileName) => program.getSourceFile.gen(fileName)));
   // resolved as the program resolves them, so `paths` and package `exports` count
-  const requestsPerFile = sourceFiles.map((sourceFile, index) =>
-    (sourceFile?.imports ?? []).map((specifier) =>
+  const requestsPerFile = sourceFiles.map((sourceFile, index) => [
+    ...(sourceFile?.imports ?? []).map((specifier) =>
       program.getResolvedModuleFromModuleSpecifier.gen(
         specifier as Parameters<Program['getResolvedModuleFromModuleSpecifier']>[0],
         fileNames[index]
       )
-    )
-  );
-  const resolvedModules = batch(requestsPerFile.flat());
+    ),
+    // the program resolved them in the file's own format, which isn't known here
+    ...getImplicitImports(fileNames[index], sourceFile, options).flatMap((name) =>
+      [ModuleKind.ESNext, ModuleKind.CommonJS].map((mode) =>
+        program.getResolvedModule.gen(fileNames[index], name, mode)
+      )
+    ),
+    // `/// <reference types="name" />`
+    ...(sourceFile?.typeReferenceDirectives ?? []).map((directive) =>
+      program.getResolvedTypeReferenceDirectiveFromTypeReferenceDirective.gen(
+        directive,
+        fileNames[index]
+      )
+    ),
+  ]);
+  const resolutions = batch<{ resolvedFileName?: string } | undefined>(requestsPerFile.flat());
 
   let start = 0;
   return sourceFiles.map((sourceFile, index) => {
     const end = start + requestsPerFile[index].length;
     const dependencies = new Set<string>();
-    for (const resolvedModule of resolvedModules.slice(start, end)) {
-      if (resolvedModule) {
-        dependencies.add(toFileKey(resolvedModule.resolvedFileName));
+    for (const resolution of resolutions.slice(start, end)) {
+      if (resolution?.resolvedFileName) {
+        dependencies.add(toFileKey(resolution.resolvedFileName));
       }
     }
     start = end;
@@ -168,6 +211,8 @@ export function isReadingFileGraph(): boolean {
 export function forgetFileGraph() {
   graph = undefined;
   progress = undefined;
+  // or it would keep every name that was ever asked about
+  fileKeys.clear();
   stopReadingFileGraph();
 }
 
@@ -274,7 +319,8 @@ export function startReadingFileGraph(
         ownFileNames: [],
       };
     }
-    readSlices(readFileGraph(program, progress), progress);
+    // not right away: a request that is already on its way goes first
+    setImmediate(readSlices, readFileGraph(program, progress), progress);
   } catch (error) {
     build = undefined;
     progress = undefined;
@@ -318,17 +364,44 @@ export function canDeletionAffectProgram(deletedPath: string): boolean {
  * The key of a changed file among the program's files. `undefined` if it isn't one
  * of them, under the name the watcher gave it or the one its links resolve to.
  */
-function toProgramKey(fileName: string, programKeys: ReadonlySet<string>): string | undefined {
+function toProgramKey(fileName: string, files: FileGraph): string | undefined {
   const key = toFileKey(fileName);
-  if (programKeys.has(key)) {
+  if (files.programKeys.has(key)) {
     return key;
+  }
+  if (!canAffectProgram(fileName)) {
+    // a stylesheet, say: no need to ask the file system
+    return undefined;
   }
   try {
     const realKey = toFileKey(fs.realpathSync(fileName));
-    return programKeys.has(realKey) ? realKey : undefined;
+    if (files.programKeys.has(realKey)) {
+      return realKey;
+    }
+    if (!files.realKeys) {
+      // the program may hold the file under the name of a link to it. Asked once
+      // per graph, the first time a source file that isn't in the program changes
+      files.realKeys = new Map();
+      for (const programFileName of files.sourceFileNames) {
+        try {
+          files.realKeys.set(
+            toFileKey(fs.realpathSync(programFileName)),
+            toFileKey(programFileName)
+          );
+        } catch (error) {
+          // not on disk
+        }
+      }
+    }
+    return files.realKeys.get(realKey);
   } catch (error) {
     return undefined;
   }
+}
+
+/** Whether a change to a file that isn't in the program can change how imports resolve. */
+function canAffectResolution(fileName: string): boolean {
+  return path.basename(fileName).toLowerCase() === 'package.json';
 }
 
 /**
@@ -343,11 +416,10 @@ export function getAffectedFiles(
     if (progress) {
       // what was read of the changed files is read again
       for (const changedFile of changedFiles) {
-        const key = toProgramKey(changedFile, progress.programKeys);
+        const key = toProgramKey(changedFile, progress);
         if (key !== undefined) {
           progress.facts.delete(key);
-        } else if (canAffectProgram(changedFile)) {
-          // maybe a file of the program under a name that isn't known here
+        } else if (canAffectResolution(changedFile)) {
           progress = undefined;
           break;
         }
@@ -365,12 +437,11 @@ export function getAffectedFiles(
   let affectsEveryFile = false;
   const changedKeys = new Set<string>();
   for (const changedFile of changedFiles) {
-    const key = toProgramKey(changedFile, graph.programKeys);
+    const key = toProgramKey(changedFile, graph);
     if (key === undefined) {
-      // not a file of the program, and the program has the files it had. A
-      // stylesheet changes nothing for it, but a package.json or a source file
-      // it knows by another name may
-      if (canAffectProgram(changedFile)) {
+      // not a file of the program under any name, and the program has the files it
+      // had: a stylesheet, or a script that only the bundler reads, changes nothing
+      if (canAffectResolution(changedFile)) {
         // what was read of the files' imports may resolve to other files now
         forgetFileGraph();
         return undefined;

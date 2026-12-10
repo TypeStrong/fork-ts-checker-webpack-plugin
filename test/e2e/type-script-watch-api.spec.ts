@@ -5,6 +5,46 @@ import semver from 'semver';
 import { createWebpackDevServerDriver } from './driver/webpack-dev-server-driver';
 
 describe('TypeScript Watch API', () => {
+  it.each([
+    { async: false, build: false },
+    { async: true, build: false },
+    { async: false, build: true },
+    { async: true, build: true },
+  ])('refreshes root files in a composite project for %p', async ({ async, build }) => {
+    await sandbox.load(path.join(__dirname, 'fixtures/typescript-6'));
+    await sandbox.install('npm', {});
+    await sandbox.patch(
+      'webpack.config.js',
+      'async: false,',
+      `async: ${JSON.stringify(async)}, typescript: { build: ${JSON.stringify(build)}, diagnosticOptions: { global: true } },`
+    );
+    await sandbox.patch('tsconfig.json', '"strict": true,', '"strict": true, "composite": true,');
+
+    const driver = createWebpackDevServerDriver(
+      sandbox.spawn('npm exec -- webpack serve --mode=development'),
+      async
+    );
+
+    await driver.waitForNoErrors();
+
+    await sandbox.write('src/added.ts', 'export const added: number = 1;');
+    await driver.waitForNoErrors();
+    await sandbox.patch(
+      'src/index.ts',
+      "import { login } from './authenticate';",
+      "import { login } from './authenticate';\nexport { added } from './added';"
+    );
+    await driver.waitForNoErrors();
+
+    await sandbox.patch('src/added.ts', '= 1;', '= "invalid";');
+    const errors = await driver.waitForErrors();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("TS2322: Type 'string' is not assignable to type 'number'.");
+
+    await sandbox.patch('src/added.ts', '= "invalid";', '= 1;');
+    await driver.waitForNoErrors();
+  });
+
   it.each([{ async: false }, { async: true }])(
     'reports semantic error for %p with ts-loader',
     async ({ async }) => {

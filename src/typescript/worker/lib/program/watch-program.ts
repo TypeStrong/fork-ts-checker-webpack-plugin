@@ -1,7 +1,6 @@
 import type * as ts from 'typescript';
 
 import { getConfigFilePathFromBuilderProgram, getParsedConfig } from '../config';
-import { getDependencies } from '../dependencies';
 import { updateDiagnostics, getDiagnosticsOfProgram } from '../diagnostics';
 import { emitDtsIfNeeded } from '../emit';
 import { createWatchCompilerHost } from '../host/watch-compiler-host';
@@ -61,7 +60,7 @@ export function useWatchProgram() {
 
   if (shouldUpdateRootFiles) {
     // we have to update root files manually as don't use config file as a program input
-    watchProgram.updateRootFileNames(getDependencies().files);
+    watchProgram.updateRootFileNames(getParsedConfig().fileNames);
     shouldUpdateRootFiles = false;
   }
 }

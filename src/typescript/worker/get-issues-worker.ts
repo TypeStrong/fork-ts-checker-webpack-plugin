@@ -44,13 +44,11 @@ const getIssuesWorker = async (change: FilesChange, watching: boolean): Promise<
 
     invalidateTsBuildInfo();
   } else if (didDependenciesProbablyChanged(getDependencies(), change)) {
-    invalidateConfig();
     invalidateDependencies();
     invalidateArtifacts();
 
     if (didRootFilesChanged()) {
       invalidateWatchProgramRootFileNames();
-      invalidateSolutionBuilder();
     }
   }
 

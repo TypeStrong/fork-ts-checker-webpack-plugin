@@ -114,7 +114,7 @@ export const system: ControlledTypeScriptSystem = {
       .map((dirent) => dirent.name);
   },
   getModifiedTime(path: string): Date | undefined {
-    if (typeof path !== "string") {
+    if (typeof path !== 'string') {
       return undefined;
     }
 

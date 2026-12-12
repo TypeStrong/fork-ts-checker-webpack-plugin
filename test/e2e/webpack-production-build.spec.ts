@@ -61,6 +61,25 @@ describe('Webpack Production Build', () => {
     await sandbox.remove('dist');
   });
 
+  it('compiles in build mode with a non-composite tsconfig', async () => {
+    await sandbox.load(path.join(__dirname, 'fixtures/typescript-basic'));
+    await sandbox.install('npm', { typescript: '5.9.3', webpack: '^5.54.0' });
+
+    await sandbox.patch(
+      'webpack.config.js',
+      'async: false,',
+      'async: false, typescript: { build: true, mode: "write-dts" },'
+    );
+
+    const result = await sandbox.exec('npm exec -- webpack --mode=production');
+    const errors = extractWebpackErrors(result);
+
+    expect(errors).toEqual([]);
+    expect(await sandbox.exists('dist/index.js')).toEqual(true);
+
+    await sandbox.remove('dist');
+  });
+
   it.each([{ webpack: '5.54.0' }, { webpack: '^5.54.0' }])(
     'exits with error on the project error with %p',
     async (dependencies) => {

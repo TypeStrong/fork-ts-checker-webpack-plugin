@@ -6,7 +6,7 @@ import { IssueWebpackError } from '../issue/issue-webpack-error';
 import type { ForkTsCheckerWebpackPluginConfig } from '../plugin-config';
 import { getPluginHooks } from '../plugin-hooks';
 import type { ForkTsCheckerWebpackPluginState } from '../plugin-state';
-import { AbortError } from '../utils/async/abort-error';
+import { RpcExitError } from '../rpc';
 
 function tapAfterCompileToGetIssues(
   compiler: webpack.Compiler,
@@ -16,9 +16,9 @@ function tapAfterCompileToGetIssues(
   const hooks = getPluginHooks(compiler);
   const { debug } = getInfrastructureLogger(compiler);
 
-  // the check is a part of the compilation, so if it fails, the compilation fails too
+  // the check is a part of the compilation, so if the service crashes, the compilation fails too
   hooks.error.tap('ForkTsCheckerWebpackPlugin', (error, compilation) => {
-    if (error instanceof AbortError) {
+    if (!(error instanceof RpcExitError)) {
       return;
     }
 

@@ -1,15 +1,13 @@
-import path from 'path';
-
-import stripAnsi from 'strip-ansi';
+import { stripVTControlCharacters as stripAnsi } from 'util';
 
 import { extractWebpackErrors } from './driver/webpack-errors-extractor';
+import { loadProject } from './project';
 
 describe('Webpack Production Build', () => {
   it.each([{ webpack: '5.54.0' }, { webpack: '^5.54.0' }])(
     'compiles the project successfully with %p',
     async (dependencies) => {
-      await sandbox.load(path.join(__dirname, 'fixtures/typescript-basic'));
-      await sandbox.install('npm', { ...dependencies });
+      await loadProject('typescript-basic', { dependencies });
 
       // lets remove the async option at all as the plugin should now how to set it by default
       await sandbox.patch(
@@ -35,14 +33,13 @@ describe('Webpack Production Build', () => {
     }
   );
 
-  it('generates .d.ts files in write-dts mode', async () => {
-    await sandbox.load(path.join(__dirname, 'fixtures/typescript-basic'));
-    await sandbox.install('npm', { webpack: '^5.54.0' });
+  it('generates .d.ts files in write mode', async () => {
+    await loadProject('typescript-basic', { dependencies: { webpack: '^5.54.0' } });
 
     await sandbox.patch(
       'webpack.config.js',
       'async: false,',
-      'async: false, typescript: { mode: "write-dts" },'
+      'async: false, typescript: { mode: "write" },'
     );
 
     const result = await sandbox.exec('npm exec -- webpack --mode=production');
@@ -64,8 +61,7 @@ describe('Webpack Production Build', () => {
   it.each([{ webpack: '5.54.0' }, { webpack: '^5.54.0' }])(
     'exits with error on the project error with %p',
     async (dependencies) => {
-      await sandbox.load(path.join(__dirname, 'fixtures/typescript-basic'));
-      await sandbox.install('npm', { ...dependencies });
+      await loadProject('typescript-basic', { dependencies });
 
       // remove the async option at all as the plugin should now how to set it by default
       await sandbox.patch(
@@ -108,4 +104,35 @@ describe('Webpack Production Build', () => {
       ]);
     }
   );
+
+  it('runs content mappers only with runExternalCode', async () => {
+    await loadProject('typescript-basic', { dependencies: { webpack: '^5.54.0' } });
+
+    // a content mapper that is not installed: TypeScript reports
+    // TS18068 when it may not run external code, and only tries to
+    // resolve the mapper package (TS18075) when it may
+    await sandbox.patch(
+      'tsconfig.json',
+      '"include": ["./src"],',
+      '"contentMappers": [{ "package": "@vue/content-mapper", "extensions": [".vue"] }],\n  "include": ["./src"],'
+    );
+
+    const withoutOption = await sandbox.exec('npm exec -- webpack --mode=production', {
+      fail: true,
+    });
+    expect(stripAnsi(String(withoutOption))).toContain('TS18068');
+
+    await sandbox.patch(
+      'webpack.config.js',
+      'async: false,',
+      'async: false, typescript: { runExternalCode: true },'
+    );
+
+    const withOption = await sandbox.exec('npm exec -- webpack --mode=production', {
+      fail: true,
+    });
+    const output = stripAnsi(String(withOption));
+    expect(output).toContain('TS18075');
+    expect(output).not.toContain('TS18068');
+  });
 });

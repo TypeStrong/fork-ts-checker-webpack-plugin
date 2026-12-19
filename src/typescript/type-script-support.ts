@@ -6,7 +6,7 @@ import * as semver from 'semver';
 import { getTypeScriptVersion } from './type-script-package';
 import type { TypeScriptWorkerConfig } from './type-script-worker-config';
 
-const MINIMUM_TYPESCRIPT_VERSION = '7.1.0-beta';
+const MINIMUM_TYPESCRIPT_VERSION = '7.1.2';
 
 function assertTypeScriptSupport(config: TypeScriptWorkerConfig) {
   const typescriptVersion = getTypeScriptVersion(config.typescriptPath);

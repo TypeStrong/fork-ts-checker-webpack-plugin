@@ -6,8 +6,8 @@ import { createWebpackDevServerDriver } from './driver/webpack-dev-server-driver
  * The versions the tests install over the ones in the fixtures. The fixtures'
  * package.json files pin the same versions, so update both together.
  */
-export const TYPESCRIPT_VERSION = '7.1.0-beta';
-export const TS_LOADER_VERSION = '^10.0.0-beta.0';
+export const TYPESCRIPT_VERSION = '7.1.2';
+export const TS_LOADER_VERSION = '^10.0.0';
 
 interface LoadProjectOptions {
   /** Sets the plugin's `async` option in the fixture's webpack.config.js. */

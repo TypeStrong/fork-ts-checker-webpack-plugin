@@ -5,7 +5,7 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^18.11.9",
-    "typescript": "7.1.0-beta",
+    "typescript": "7.1.2",
     "webpack": "^5.98.0"
   }
 }

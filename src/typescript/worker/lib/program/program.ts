@@ -96,7 +96,7 @@ export function useProgram(change: FilesChange) {
       // a config change can affect how any file is read, so start afresh
       fileNotifications: didConfigChange ? { invalidateAll: true } : fileNotifications,
       // reconfigure in place: `removePrograms` + `createPrograms` in a single
-      // update crashes the 7.1 beta compiler process
+      // update crashes the compiler process, in 7.1.2 as in the 7.1 beta
       reconfigurePrograms:
         didRootFileNamesChange || didConfigChange
           ? [{ id: programId, ...getProgramParams() }]

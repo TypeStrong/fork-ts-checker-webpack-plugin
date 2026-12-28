@@ -23,6 +23,7 @@ describe('typescript/type-scripts-worker-config', () => {
       global: false,
     },
     profile: false,
+    runExternalCode: false,
     typescriptPath: require.resolve('typescript'),
   };
 
@@ -85,6 +86,7 @@ describe('typescript/type-scripts-worker-config', () => {
       },
     ],
     [{ profile: true }, { ...configuration, profile: true }],
+    [{ runExternalCode: true }, { ...configuration, runExternalCode: true }],
     // the worker compares and joins paths, so `context` has to be absolute and normalized
     [{ context: 'packages/app' }, { ...configuration, context: path.resolve('packages/app') }],
     [{ context: context + path.sep }, { ...configuration, context: path.resolve(context) }],

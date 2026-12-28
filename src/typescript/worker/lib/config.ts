@@ -118,7 +118,14 @@ export function parseConfig(configFileName: string, configFileContext: string): 
 }
 
 export function getParseConfigIssues(): Issue[] {
-  const issues = createIssuesFromDiagnostics(parseConfigDiagnostics);
+  // parsing the config ourselves cannot run content mappers, so it
+  // reports TS18068 even when `runExternalCode` allows them; the
+  // configured project (or the build orchestrator) reports the real
+  // diagnostic instead, for example TS18075 for a missing mapper
+  const diagnostics = config.runExternalCode
+    ? parseConfigDiagnostics.filter((diagnostic) => diagnostic.code !== 18068)
+    : parseConfigDiagnostics;
+  const issues = createIssuesFromDiagnostics(diagnostics);
 
   issues.forEach((issue) => {
     if (!issue.file) {

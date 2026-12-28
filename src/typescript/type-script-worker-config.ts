@@ -14,6 +14,7 @@ interface TypeScriptWorkerConfig {
   mode: TypeScriptWorkerMode;
   diagnosticOptions: TypeScriptDiagnosticsOptions;
   profile: boolean;
+  runExternalCode: boolean;
   typescriptPath: string;
 }
 
@@ -40,6 +41,7 @@ function createTypeScriptWorkerConfig(
 
   return {
     profile: false,
+    runExternalCode: false,
     ...optionsAsObject,
     build,
     mode,

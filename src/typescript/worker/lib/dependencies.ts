@@ -188,9 +188,35 @@ function getExtendedConfigFiles(
   return extendedConfigFiles;
 }
 
+/**
+ * The extensions the project's content mappers handle (for example
+ * `.vue`), so that editing a mapped file triggers a recheck. The
+ * mappers only run with `runExternalCode`, so without it their files
+ * are not part of the program and need no watching.
+ */
+function getContentMapperExtensions(raw: unknown): string[] {
+  if (!config.runExternalCode) {
+    return [];
+  }
+  const contentMappers = (raw as { contentMappers?: unknown } | undefined)?.contentMappers;
+  if (!Array.isArray(contentMappers)) {
+    return [];
+  }
+  return contentMappers.flatMap((contentMapper) => {
+    const extensions = (contentMapper as { extensions?: unknown } | undefined)?.extensions;
+    return Array.isArray(extensions)
+      ? extensions.filter(
+          (extension): extension is string =>
+            typeof extension === 'string' && extension.startsWith('.')
+        )
+      : [];
+  });
+}
+
 function createProjectDependencies(): ProjectDependencies {
   const files = new Set<string>();
   const dirs = new Set<string>();
+  const extensions = new Set<string>(EXTENSIONS);
   const configFiles = new Set<string>();
   // a project can be referenced many times, or in a circle - parse each one once
   const visited = new Set<string>();
@@ -206,6 +232,7 @@ function createProjectDependencies(): ProjectDependencies {
     );
     parsedConfig.fileNames.forEach((file) => files.add(file));
     getIncludeDirectories(parsedConfig, configFileContext).forEach((dir) => dirs.add(dir));
+    getContentMapperExtensions(parsedConfig.raw).forEach((extension) => extensions.add(extension));
 
     for (const projectReference of parsedConfig.projectReferences || []) {
       const childConfigFilePath = resolveProjectReferencePath(projectReference.path);
@@ -239,7 +266,7 @@ function createProjectDependencies(): ProjectDependencies {
       files: Array.from(files, (file) => path.normalize(file)),
       dirs: Array.from(dirs, (dir) => path.normalize(dir)),
       excluded: Array.from(new Set(excluded), (aPath) => path.normalize(aPath)),
-      extensions: EXTENSIONS,
+      extensions: Array.from(extensions),
     },
     configFiles: Array.from(configFiles, (file) => path.normalize(file)),
   };

@@ -43,6 +43,7 @@ export function getApi(): API {
       cwd: config.context,
       fs: fileSystem?.callbacks,
       collectTiming: config.profile,
+      runExternalCode: config.runExternalCode,
     });
   }
 

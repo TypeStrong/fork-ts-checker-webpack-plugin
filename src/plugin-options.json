@@ -159,6 +159,10 @@
           "type": "boolean",
           "description": "Measures and prints timings of the requests made to TypeScript's native compiler."
         },
+        "runExternalCode": {
+          "type": "boolean",
+          "description": "Allows TypeScript to run the content mappers configured in tsconfig.json, like the `--runExternalCode` flag of `tsc`. Only enable it for projects whose content mappers you trust, as they execute external code during type checking."
+        },
         "typescriptPath": {
           "type": "string",
           "description": "If supplied this is a custom path where TypeScript (7.1 or newer) can be found."

@@ -21,6 +21,7 @@ describe('typescript/type-script-support', () => {
         syntactic: false,
       },
       profile: false,
+      runExternalCode: false,
       typescriptPath: require.resolve('typescript'),
     };
   });

@@ -13,6 +13,7 @@ type TypeScriptWorkerOptions = {
   mode?: TypeScriptWorkerMode;
   diagnosticOptions?: Partial<TypeScriptDiagnosticsOptions>;
   profile?: boolean;
+  runExternalCode?: boolean;
   typescriptPath?: string;
 };
 

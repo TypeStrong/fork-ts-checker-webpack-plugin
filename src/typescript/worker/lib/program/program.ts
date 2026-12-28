@@ -85,7 +85,56 @@ function emitDeclarations(program: Program): readonly Diagnostic[] {
   return diagnostics;
 }
 
+function collectDiagnostics(program: Program, diagnostics: Diagnostic[]) {
+  // `configOverwrite` can turn `declaration` off, as with `tsc`
+  if (config.mode === 'write' && getParsedConfig().options.declaration) {
+    diagnostics.push(...emitDeclarations(program));
+  }
+
+  updateDiagnostics(config.configFile, diagnostics);
+}
+
+/**
+ * Content mappers only run in a configured project: a synthetic program
+ * has no `contentMappers` to run, and parsing the config ourselves
+ * reports TS18068 even with `runExternalCode` on the API. So with
+ * `runExternalCode`, TypeScript reads the tsconfig itself, like in
+ * `build` mode - `configOverwrite` and `context` don't apply to the
+ * program, and the project's own config diagnostics are reported.
+ */
+function useConfiguredProgram(change: FilesChange) {
+  const fileNotifications = getFileNotifications(change);
+
+  if (!snapshot) {
+    updateSnapshot({ openProjects: [config.configFile] });
+  } else {
+    updateSnapshot({
+      // a config change can affect how any file is read, so start afresh
+      fileNotifications: didConfigChange ? { invalidateAll: true } : fileNotifications,
+      ensurePrograms: true,
+    });
+  }
+  didRootFileNamesChange = false;
+  didConfigChange = false;
+
+  const project = snapshot?.getConfiguredProject(config.configFile);
+  const program = project && snapshot?.getProgram(project.id);
+  if (!program) {
+    throw new Error('TypeScript program is missing from the snapshot.');
+  }
+
+  collectDiagnostics(program, [
+    ...program.getConfigFileParsingDiagnostics(),
+    ...getDiagnosticsOfProgram(program),
+  ]);
+}
+
 export function useProgram(change: FilesChange) {
+  if (config.runExternalCode) {
+    useConfiguredProgram(change);
+    return;
+  }
+
   const fileNotifications = getFileNotifications(change);
 
   if (programId === undefined) {
@@ -113,13 +162,7 @@ export function useProgram(change: FilesChange) {
     throw new Error('TypeScript program is missing from the snapshot.');
   }
 
-  const diagnostics = getDiagnosticsOfProgram(program);
-  // `configOverwrite` can turn `declaration` off, as with `tsc`
-  if (config.mode === 'write' && getParsedConfig().options.declaration) {
-    diagnostics.push(...emitDeclarations(program));
-  }
-
-  updateDiagnostics(config.configFile, diagnostics);
+  collectDiagnostics(program, getDiagnosticsOfProgram(program));
 }
 
 export function invalidateProgramConfig() {

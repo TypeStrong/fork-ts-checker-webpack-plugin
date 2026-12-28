@@ -104,4 +104,53 @@ describe('Webpack Production Build', () => {
       ]);
     }
   );
+
+  it('runs content mappers only with runExternalCode', async () => {
+    await loadProject('typescript-basic', { dependencies: { webpack: '^5.54.0' } });
+
+    // Use JavaScript as the webpack entry to isolate the checker from ts-loader.
+    // An installed local mapper writes a marker on launch, then exits. The
+    // compiler's diagnostics for an absent package do not prove it ran code.
+    await sandbox.write('entry.js', 'module.exports = 1;');
+    await sandbox.write(
+      'webpack.config.js',
+      [
+        'const Plugin = require("fork-ts-checker-webpack-plugin");',
+        'module.exports = { entry: "./entry.js", plugins: [new Plugin({',
+        'async: false, typescript: { diagnosticOptions: { global: true } },',
+        '})] };',
+      ].join('\n')
+    );
+    await sandbox.write(
+      'node_modules/test-content-mapper/package.json',
+      JSON.stringify({
+        name: 'test-content-mapper',
+        version: '1.0.0',
+        typescript: { contentMapper: { exec: ['node', 'mapper.cjs'], extensions: ['.foo'] } },
+      })
+    );
+    await sandbox.write(
+      'node_modules/test-content-mapper/mapper.cjs',
+      'require("fs").writeFileSync(require("path").join(__dirname, "launched"), "yes");'
+    );
+    await sandbox.write('src/thing.foo', 'dummy');
+    await sandbox.patch(
+      'tsconfig.json',
+      '"include": ["./src"],',
+      '"contentMappers": [{ "package": "test-content-mapper", "extensions": [".foo"] }],\n  "include": ["./src"],'
+    );
+
+    const disabled = await sandbox.exec('npm exec -- webpack --mode=production', { fail: true });
+    expect(stripAnsi(String(disabled))).toContain('TS6054');
+    expect(await sandbox.exists('node_modules/test-content-mapper/launched')).toBe(false);
+
+    await sandbox.patch(
+      'webpack.config.js',
+      'typescript: { diagnosticOptions:',
+      'typescript: { runExternalCode: true, diagnosticOptions:'
+    );
+    const result = await sandbox.exec('npm exec -- webpack --mode=production', { fail: true });
+    expect(stripAnsi(String(result))).toContain('TS18099');
+    expect(await sandbox.exists('node_modules/test-content-mapper/launched')).toBe(true);
+  });
 });

@@ -31,11 +31,21 @@ function forwardPluginHooks(
   source: ForkTsCheckerWebpackPluginHooks,
   target: ForkTsCheckerWebpackPluginHooks
 ) {
-  source.start.tapPromise('ForkTsCheckerWebpackPlugin', target.start.promise);
-  source.waiting.tap('ForkTsCheckerWebpackPlugin', target.waiting.call);
-  source.canceled.tap('ForkTsCheckerWebpackPlugin', target.canceled.call);
-  source.error.tap('ForkTsCheckerWebpackPlugin', target.error.call);
-  source.issues.tap('ForkTsCheckerWebpackPlugin', target.issues.call);
+  source.start.tapPromise('ForkTsCheckerWebpackPlugin', (change, compilation) =>
+    target.start.promise(change, compilation)
+  );
+  source.waiting.tap('ForkTsCheckerWebpackPlugin', (compilation) =>
+    target.waiting.call(compilation)
+  );
+  source.canceled.tap('ForkTsCheckerWebpackPlugin', (compilation) =>
+    target.canceled.call(compilation)
+  );
+  source.error.tap('ForkTsCheckerWebpackPlugin', (error, compilation) =>
+    target.error.call(error, compilation)
+  );
+  source.issues.tap('ForkTsCheckerWebpackPlugin', (issues, compilation) =>
+    target.issues.call(issues, compilation)
+  );
 }
 
 function getPluginHooks(compiler: webpack.Compiler | webpack.MultiCompiler) {
